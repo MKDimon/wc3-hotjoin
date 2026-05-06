@@ -1,0 +1,4 @@
+LIBRARY hotjoin
+EXPORTS
+    HotJoin_Init        @1
+    HotJoin_Shutdown    @2

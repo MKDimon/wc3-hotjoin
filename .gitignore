@@ -1,0 +1,10 @@
+build/
+toolchain/
+*.o
+*.exe
+*.dll
+*.mix
+*.log
+*.7z
+*.zip
+*.rar
