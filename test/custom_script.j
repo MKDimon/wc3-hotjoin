@@ -1,4 +1,4 @@
-// HotJoin Test - minimal polling, no string natives
+// HotJoin Test - with recvfrom inject for LAN visibility
 native HotJoin_Enable              takes nothing returns nothing
 native HotJoin_Probe               takes nothing returns nothing
 native HotJoin_InitPipeline        takes nothing returns boolean
@@ -30,7 +30,6 @@ endfunction
 
 function HotJoin_Setup takes nothing returns nothing
     call HotJoin_InitPipeline()
-    call HotJoin_Probe()
     call HotJoin_SetSlotOpen(1)
     call HotJoin_SetSlotOpen(11)
     call HotJoin_Enable()
@@ -38,5 +37,5 @@ function HotJoin_Setup takes nothing returns nothing
     set udg_HotJoinPoll = CreateTimer()
     call TimerStart(udg_HotJoinPoll, 0.50, true, function HotJoin_OnPoll)
 
-    call DisplayTimedTextToForce(bj_FORCE_ALL_PLAYERS, 10.0, "|cff00ff00[HotJoin]|r Active!")
+    call DisplayTimedTextToForce(bj_FORCE_ALL_PLAYERS, 10.0, "|cff00ff00[HotJoin]|r Active! LAN inject enabled.")
 endfunction

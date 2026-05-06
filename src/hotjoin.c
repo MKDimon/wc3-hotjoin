@@ -3,6 +3,7 @@
 #include "broadcast.h"
 #include "native_hook.h"
 #include "udp_sniff.h"
+#include "udp_inject.h"
 #include "addresses.h"
 #include <stdio.h>
 
@@ -178,9 +179,8 @@ BOOL HotJoin_Init(void) {
         // Non-fatal: may succeed later when game is fully loaded
     }
 
-    // UdpSniff disabled — IAT hook on sendto breaks LAN discovery
-    // Need alternative approach (hook inside game.dll networking, not winsock)
-    // UdpSniff_Install();
+    // Hook recvfrom to inject GAMEINFO into WC3's receive buffer
+    UdpInject_Install();
 
     HotJoin_Log("=== HotJoin initialized successfully ===");
     return TRUE;
@@ -189,7 +189,7 @@ BOOL HotJoin_Init(void) {
 void HotJoin_Shutdown(void) {
     HotJoin_Log("=== HotJoin shutting down ===");
 
-    UdpSniff_Remove();
+    UdpInject_Remove();
     NativeHook_Remove();
     Broadcast_Stop();
     Inject_Shutdown();

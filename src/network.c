@@ -93,8 +93,8 @@ static DWORD WINAPI ListenThread(LPVOID param) {
         return 1;
     }
 
-    int opt = 1;
-    setsockopt(g_listen_socket, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
+    // NO SO_REUSEADDR — only one instance should own port 6120
+    // Second instance's bind will fail silently, which is correct
 
     if (bind(g_listen_socket, (struct sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
         HotJoin_Log("ListenThread: bind(%d) failed err=%d", HOTJOIN_LISTEN_PORT, WSAGetLastError());
