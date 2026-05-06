@@ -289,29 +289,48 @@ void Inject_OnGameTick(void) {
         if (ctx->is_loading && !ctx->is_active) {
             DWORD elapsed = GetTickCount() - ctx->inject_tick;
 
-            // After a brief delay, send PLAYERLOADED and start sending empty actions
+            // Phase 1 (0-500ms): send MAPCHECK
+            if (elapsed > 500 && !(ctx->inject_tick & 0x80000000)) {
+                // Mark that we sent mapcheck (use high bit of inject_tick as flag)
+                ctx->inject_tick |= 0x80000000;
+                if (ctx->game_socket != INVALID_SOCKET) {
+                    // COUNTDOWN_START
+                    uint8_t cs[4] = {0xF7, 0x0A, 0x04, 0x00};
+                    send(ctx->game_socket, (char*)cs, 4, 0);
+                    // COUNTDOWN_END
+                    uint8_t ce[4] = {0xF7, 0x0B, 0x04, 0x00};
+                    send(ctx->game_socket, (char*)ce, 4, 0);
+                    HotJoin_Log("OnGameTick: sent COUNTDOWN to pid=%d", ctx->assigned_pid);
+                }
+            }
+
+            // Phase 2 (2s): send PLAYERLOADED and go active
+            elapsed = GetTickCount() - (ctx->inject_tick & 0x7FFFFFFF);
             if (elapsed > 2000) {
-                // Send PLAYERLOADED to the new player's TCP socket
-                // (tell them everyone is "loaded")
                 if (ctx->game_socket != INVALID_SOCKET) {
                     for (int p = 1; p <= 12; p++) {
                         uint8_t loaded_pkt[5] = {0xF7, 0x08, 0x05, 0x00, (uint8_t)p};
                         send(ctx->game_socket, (char*)loaded_pkt, 5, 0);
                     }
-                    // Send empty action to keep client alive
-                    uint8_t empty_action[8] = {0xF7, 0x0C, 0x06, 0x00, 0x00, 0x00};
-                    send(ctx->game_socket, (char*)empty_action, 6, 0);
                 }
-
                 ctx->is_loading = FALSE;
                 ctx->is_active = TRUE;
-
-                HotJoin_Log("OnGameTick: player '%s' (pid=%d) marked as active",
+                HotJoin_Log("OnGameTick: player '%s' (pid=%d) now active",
                             ctx->pending->name, ctx->assigned_pid);
             }
         }
 
         if (ctx->is_active) {
+            // Send empty actions every ~150ms to keep client in lockstep
+            DWORD now = GetTickCount();
+            DWORD last = ctx->inject_tick & 0x7FFFFFFF;
+            if (now - last > 150) {
+                ctx->inject_tick = (ctx->inject_tick & 0x80000000) | (now & 0x7FFFFFFF);
+                if (ctx->game_socket != INVALID_SOCKET) {
+                    uint8_t empty[6] = {0xF7, 0x0C, 0x06, 0x00, 0x64, 0x00}; // interval=100ms
+                    send(ctx->game_socket, (char*)empty, 6, 0);
+                }
+            }
             // Forward any actions from the new player's socket into the game
             if (ctx->game_socket != INVALID_SOCKET) {
                 // Non-blocking check for data from the new player
