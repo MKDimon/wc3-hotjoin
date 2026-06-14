@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Late-join детерминизм — модель и живой прототип</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2b333d;
+    --fg:#e6edf3; --muted:#8b949e; --accent:#3fb950; --accent2:#58a6ff;
+    --warn:#d29922; --crash:#f85149; --high:#db6d28; --chip:#21262d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 "Segoe UI",system-ui,sans-serif;padding:0 0 60px}
+  header{max-width:1040px;margin:0 auto;padding:24px 20px 8px}
+  h1{margin:0 0 4px;font-size:23px}
+  h2{font-size:17px;border-bottom:1px solid var(--border);padding-bottom:6px;margin:26px 0 12px}
+  .sub{color:var(--muted);font-size:13px}
+  main{max-width:1040px;margin:0 auto;padding:0 20px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px;margin:14px 0}
+  .row{display:flex;gap:14px;flex-wrap:wrap}
+  .col{flex:1;min-width:260px}
+  code,kbd{background:var(--chip);border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-family:"Cascadia Code",Consolas,monospace;font-size:12px}
+  .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;border:1px solid var(--border);background:var(--chip);color:var(--muted)}
+  .A{color:var(--accent);border-color:var(--accent)}
+  .B{color:var(--crash);border-color:var(--crash)}
+  .C{color:var(--muted)}
+  button{background:var(--chip);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:7px 13px;cursor:pointer;font-size:13px;margin:3px 4px 3px 0}
+  button.on{border-color:var(--accent2);color:var(--accent2)}
+  button:hover{border-color:var(--accent2)}
+  .io{display:grid;grid-template-columns:1fr 1.3fr 1fr;gap:10px;margin-top:10px}
+  .io .box{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px;min-height:120px}
+  .io h4{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .log{font-family:"Cascadia Code",Consolas,monospace;font-size:12px;white-space:pre-wrap;color:#c9d4df}
+  .verdict{font-weight:700;font-size:15px;margin-top:8px}
+  .ok{color:var(--accent)} .bad{color:var(--crash)}
+  table{border-collapse:collapse;width:100%;font-size:13px;margin-top:6px}
+  th,td{border:1px solid var(--border);padding:6px 9px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--muted);font-weight:600}
+  svg{max-width:100%;height:auto;background:var(--panel2);border:1px solid var(--border);border-radius:8px}
+  .muted{color:var(--muted)}
+  .star{color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Late-join детерминизм — модель состояния и живой прототип</h1>
+  <div class="sub">2026-06-14 · C/RE-проект (UI нет) → вместо UX-мокапа диаграмма потока + исполняемый прототип механики snapshot→apply. Спутник к <code>docs/late-join-determinism-model.md</code>.</div>
+</header>
+<main>
+
+<h2>1. Корень одним абзацем</h2>
+<div class="card">
+  Поздний игрок засеян <b>тем же стартовым seed</b> (<code>0x2665B342</code>, подтверждено в логе), но не прокрутил тики 0..N.
+  PRNG WC3 — это объект <b>~2424 байта</b> по указателю <code>*(g_gamedll+0xAB73D8)</code> (реверс <code>game126.c</code>: <code>GetRandomInt → sub_6F011390(dword_6FAB73D8)</code>).
+  Хостовый PRNG «ушёл» вперёд → джойнер стоит в другой точке потока → <code>GetRandomInt</code> даёт другое число → <b>auto-acquire выбирает другую цель</b>. Ровно то, что наблюдалось: «юнит бьёт разных на хосте и клиенте».
+</div>
+
+<h2>2. Поток: догон мира (сейчас) ↔ снапшот состояния (предлагаю ★)</h2>
+<div class="card">
+<svg viewBox="0 0 1000 300" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI,sans-serif" font-size="12">
+  <!-- replay row -->
+  <text x="12" y="24" fill="#8b949e">A. Full-history replay (текущий — не масштабируется)</text>
+  <rect x="12" y="36" width="120" height="40" rx="6" fill="#1c232d" stroke="#db6d28"/>
+  <text x="72" y="60" fill="#e6edf3" text-anchor="middle">host @ tick N</text>
+  <line x1="132" y1="56" x2="360" y2="56" stroke="#db6d28" stroke-width="2" marker-end="url(#a)"/>
+  <text x="246" y="48" fill="#db6d28" text-anchor="middle">286 ходов тик-за-тиком</text>
+  <rect x="360" y="36" width="150" height="40" rx="6" fill="#1c232d" stroke="#db6d28"/>
+  <text x="435" y="60" fill="#e6edf3" text-anchor="middle">joiner прокручивает</text>
+  <text x="525" y="52" fill="#f85149">→ ~5.5с задержка,</text>
+  <text x="525" y="68" fill="#f85149">30 мин игры = смерть</text>
+
+  <!-- snapshot row -->
+  <text x="12" y="140" fill="#8b949e">B. Snapshot текущего состояния (предлагаю ★ — константное время)</text>
+  <rect x="12" y="152" width="120" height="40" rx="6" fill="#1c232d" stroke="#3fb950"/>
+  <text x="72" y="176" fill="#e6edf3" text-anchor="middle">host @ tick N</text>
+  <line x1="132" y1="172" x2="360" y2="172" stroke="#3fb950" stroke-width="2" marker-end="url(#g)"/>
+  <text x="246" y="164" fill="#3fb950" text-anchor="middle">1 блок: PRNG 2424б + order/target</text>
+  <rect x="360" y="152" width="150" height="40" rx="6" fill="#1c232d" stroke="#3fb950"/>
+  <text x="435" y="176" fill="#e6edf3" text-anchor="middle">joiner: apply 1 раз</text>
+  <line x1="510" y1="172" x2="640" y2="172" stroke="#3fb950" stroke-width="2" marker-end="url(#g)"/>
+  <rect x="640" y="152" width="150" height="40" rx="6" fill="#1c232d" stroke="#58a6ff"/>
+  <text x="715" y="176" fill="#e6edf3" text-anchor="middle">lockstep держит синк</text>
+  <text x="805" y="176" fill="#3fb950">✓ детерминизм</text>
+
+  <text x="12" y="240" fill="#8b949e">Инвариант: снапшот атомарен по тику (host wait_player), apply ОДИН раз до первого автономного шага джойнера.</text>
+  <text x="12" y="262" fill="#8b949e">Текущий POC применяет 20× в цикле — это сама по себе односторонняя мутация в lockstep = источник десинка. Так НЕ делаем.</text>
+  <defs>
+    <marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#db6d28"/></marker>
+    <marker id="g" markerWidth="9" markerHeight="9" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#3fb950"/></marker>
+  </defs>
+</svg>
+</div>
+
+<h2>3. Живой прототип механики (исполняемая спецификация)</h2>
+<div class="card">
+  <div class="muted" style="font-size:13px">Та же модель PRNG, что в WC3 (<code>GetRandomInt = lo + range*next&gt;&gt;32</code>), позиция в потоке решает auto-acquire. Функции маппятся 1:1 на будущие C-сущности (см. архитектуру). Жми сценарий:</div>
+  <div style="margin-top:10px">
+    <button id="b1" class="on">① Только seed (как сейчас)</button>
+    <button id="b2">② Snapshot PRNG (★)</button>
+    <button id="b3">③ Snapshot order/target</button>
+  </div>
+  <div class="io">
+    <div class="box"><h4>Вход</h4><div class="log" id="in"></div></div>
+    <div class="box"><h4>Resolve (лог механики)</h4><div class="log" id="resolve"></div></div>
+    <div class="box"><h4>Выход + синк</h4><div class="log" id="out"></div><div class="verdict" id="verdict"></div></div>
+  </div>
+</div>
+
+<h2>4. Что копировать — классы состояния</h2>
+<div class="card">
+<table>
+  <tr><th>Класс</th><th>Состояние</th><th>Копировать?</th><th>Почему</th></tr>
+  <tr><td><span class="pill A">A</span></td><td>стартовый seed, слоты, карта</td><td>уже синхронно</td><td>переносит start-setup (<code>setup+0x0c</code>), seed совпал в логе</td></tr>
+  <tr><td><span class="pill B">B</span></td><td><b>PRNG-состояние (2424б)</b> + current order/target юнитов</td><td><b>ДА — ядро</b></td><td>не переносится ничем; именно оно расходит auto-acquire</td></tr>
+  <tr><td><span class="pill C">C</span></td><td>позиция/жизнь/мана, анимация</td><td>нет (производное)</td><td>POC уже шлёт позиции; сходятся сами под общими приказами</td></tr>
+</table>
+</div>
+
+<h2>5. Фазовый план</h2>
+<div class="card">
+  <table>
+    <tr><th>Фаза</th><th>Что</th><th>Проверяемо</th></tr>
+    <tr><td>1 ★</td><td>Оживить role=2 на джойнере + читать/хэшировать PRNG в C с обеих сторон</td><td>лог: host_prng_hash ≠ joiner_prng_hash на одном тике (докажет корень)</td></tr>
+    <tr><td>2</td><td>Копия 2424б PRNG host→joiner, apply 1 раз</td><td>после apply хэши равны, auto-acquire бьёт ту же цель</td></tr>
+    <tr><td>3</td><td>RE оффсетов CUnit → snapshot order/target</td><td>юнит продолжает ту же цель, что выбрал до входа</td></tr>
+    <tr><td>4</td><td>LAN-транспорт вместо файлового POC</td><td>работает на двух машинах</td></tr>
+  </table>
+  <div class="muted" style="margin-top:8px">Отложено: предметы/таймеры/destructables (Класс C) — не нужны для auto-acquire.</div>
+</div>
+
+</main>
+
+<script>
+/* === inlined verified prototype (docs/mockups/late-join-determinism-proto.js) === */
+function makePrng(seed){var table=[];var s=(seed>>>0)||1;for(var i=0;i<64;i++){s=(Math.imul(s,1103515245)+12345)>>>0;table.push(s);}return{table:table,idx:0};}
+function prngNext(state){var i=state.idx;var a=state.table[i&63];var b=state.table[(i+24)&63];var v=(((a<<1)|(a>>>31))^(((b<<3)|(b>>>29))))>>>0;state.table[i&63]=v;state.idx=(i+1)&63;return v;}
+function getRandomInt(state,lo,hi){if(lo===hi)return lo;var range=(hi-lo+1)>>>0;var n=prngNext(state);return lo+Math.floor((range*n)/4294967296);}
+function clonePrng(state){return{table:state.table.slice(),idx:state.idx};}
+function autoAcquire(state,c){if(c.length===0)return -1;var p=getRandomInt(state,0,c.length-1);return c[p];}
+function scenarioSeedOnly(n){var log=[];var host=makePrng(0x2665B342);var joiner=makePrng(0x2665B342);for(var t=0;t<n;t++)prngNext(host);log.push('host: прокручен '+n+' тиков (idx='+host.idx+')');log.push('joiner: тот же seed, idx='+joiner.idx+' (свежий)');var c=[101,102,103];var h=autoAcquire(host,c);var j=autoAcquire(joiner,c);log.push('host цель = '+h);log.push('joiner цель = '+j);return{log:log,hostPick:h,joinerPick:j,synced:h===j};}
+function scenarioSnapshotPrng(n){var log=[];var host=makePrng(0x2665B342);for(var t=0;t<n;t++)prngNext(host);log.push('host: прокручен '+n+' тиков (idx='+host.idx+')');var joiner=clonePrng(host);log.push('SNAPSHOT: joiner.PRNG = clone(host) idx='+joiner.idx);var c=[101,102,103];var h=autoAcquire(host,c);var j=autoAcquire(joiner,c);log.push('host цель = '+h);log.push('joiner цель = '+j);return{log:log,hostPick:h,joinerPick:j,synced:h===j};}
+function scenarioSnapshotOrders(){var log=[];var hostT=102;log.push('host: unit#7 order=attack target=102');var st=makePrng(1);var jNo=autoAcquire(st,[101,102,103]);log.push('joiner БЕЗ снапшота: auto-acquire заново -> '+jNo);var jSnap=hostT;log.push('joiner СО снапшотом: target скопирован -> '+jSnap);return{log:log,hostPick:hostT,joinerNoSnap:jNo,joinerSnap:jSnap,syncedNoSnap:hostT===jNo,syncedSnap:hostT===jSnap};}
+
+var INW=document.getElementById('in'),RES=document.getElementById('resolve'),OUT=document.getElementById('out'),VER=document.getElementById('verdict');
+function render(which){
+  ['b1','b2','b3'].forEach(function(id){document.getElementById(id).classList.remove('on');});
+  document.getElementById(which).classList.add('on');
+  if(which==='b1'){
+    var r=scenarioSeedOnly(287);
+    INW.textContent='host: 287 тиков прокручено\njoiner: тот же seed 0x2665B342\nпачка целей: [101,102,103]';
+    RES.textContent=r.log.join('\n');
+    OUT.textContent='host бьёт '+r.hostPick+'\njoiner бьёт '+r.joinerPick;
+    VER.textContent=r.synced?'✓ синк':'✗ РАССИНХРОН — разные цели';VER.className='verdict '+(r.synced?'ok':'bad');
+  }else if(which==='b2'){
+    var r=scenarioSnapshotPrng(287);
+    INW.textContent='host: 287 тиков прокручено\nSNAPSHOT: 2424б PRNG → joiner\nпачка целей: [101,102,103]';
+    RES.textContent=r.log.join('\n');
+    OUT.textContent='host бьёт '+r.hostPick+'\njoiner бьёт '+r.joinerPick;
+    VER.textContent=r.synced?'✓ СИНК — снапшот PRNG чинит':'✗ рассинхрон';VER.className='verdict '+(r.synced?'ok':'bad');
+  }else{
+    var r=scenarioSnapshotOrders();
+    INW.textContent='host: unit#7 уже бьёт 102\nвопрос: что у джойнера?';
+    RES.textContent=r.log.join('\n');
+    OUT.textContent='без снапшота order: joiner→'+r.joinerNoSnap+' ('+(r.syncedNoSnap?'ok':'рассинхрон')+')\nсо снапшотом order: joiner→'+r.joinerSnap+' ('+(r.syncedSnap?'ok':'рассинхрон')+')';
+    VER.textContent=r.syncedSnap&&!r.syncedNoSnap?'✓ order/target снапшот чинит цель':'—';VER.className='verdict '+(r.syncedSnap?'ok':'bad');
+  }
+}
+document.getElementById('b1').onclick=function(){render('b1');};
+document.getElementById('b2').onclick=function(){render('b2');};
+document.getElementById('b3').onclick=function(){render('b3');};
+render('b1');
+</script>
+</body>
+</html>
