@@ -9,6 +9,44 @@
 #include <stdlib.h>
 #pragma comment(lib, "ws2_32.lib")
 
+static unsigned int le32(const unsigned char* p) {
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+           ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
+static unsigned short le16(const unsigned char* p) {
+    return (unsigned short)(p[0] | (p[1] << 8));
+}
+
+static int DecodeStatString(const unsigned char* data, int len,
+                            unsigned char* out, int outsize) {
+    int out_pos = 0;
+
+    for (int i = 0; i < len; ) {
+        unsigned char mask = data[i++];
+
+        for (int j = 0; j < 7 && i < len; j++, i++) {
+            if (out_pos >= outsize) return out_pos;
+
+            if (mask & (unsigned char)(1 << (j + 1)))
+                out[out_pos++] = data[i];
+            else
+                out[out_pos++] = (unsigned char)(data[i] - 1);
+        }
+    }
+
+    return out_pos;
+}
+
+static void DumpBytes(const char* label, const unsigned char* data, int len) {
+    printf("  %s (%d bytes):", label, len);
+    for (int i = 0; i < len; i++) {
+        if (i % 16 == 0) printf("\n    %04X: ", i);
+        printf("%02X ", data[i]);
+    }
+    printf("\n");
+}
+
 int main(int argc, char** argv) {
     int my_port = 6115;
     if (argc > 1) my_port = atoi(argv[1]);
@@ -103,9 +141,9 @@ int main(int argc, char** argv) {
                     if (buf[1] == 0x30 && received >= 20) {
                         printf("  --- GAMEINFO ---\n");
                         printf("  Product: %c%c%c%c\n", buf[4], buf[5], buf[6], buf[7]);
-                        printf("  Version: %d\n", *(unsigned int*)(buf + 8));
-                        printf("  HostCounter: 0x%08X\n", *(unsigned int*)(buf + 12));
-                        printf("  EntryKey: 0x%08X\n", *(unsigned int*)(buf + 16));
+                        printf("  Version: %u\n", le32(buf + 8));
+                        printf("  HostCounter: 0x%08X\n", le32(buf + 12));
+                        printf("  EntryKey: 0x%08X\n", le32(buf + 16));
 
                         int n = 20;
                         while (n < received && buf[n] != 0) n++;
@@ -117,14 +155,39 @@ int main(int argc, char** argv) {
                         printf("  StatString: %d bytes at offset %d\n",
                                stat_end - stat_start, stat_start);
 
+                        unsigned char raw_stat[1024];
+                        int raw_len = DecodeStatString(buf + stat_start, stat_end - stat_start,
+                                                       raw_stat, sizeof(raw_stat));
+                        DumpBytes("RawStat", raw_stat, raw_len);
+                        if (raw_len >= 13) {
+                            printf("  MapFlags: 0x%08X\n", le32(raw_stat));
+                            printf("  MapSize: %ux%u\n", le16(raw_stat + 5), le16(raw_stat + 7));
+                            printf("  MapCRC/Xoro: 0x%08X\n", le32(raw_stat + 9));
+
+                            int path = 13;
+                            int path_end = path;
+                            while (path_end < raw_len && raw_stat[path_end] != 0) path_end++;
+                            printf("  MapPath: \"%.*s\"\n", path_end - path, raw_stat + path);
+
+                            int host = path_end + 1;
+                            int host_end = host;
+                            while (host_end < raw_len && raw_stat[host_end] != 0) host_end++;
+                            printf("  HostName: \"%.*s\"\n", host_end - host, raw_stat + host);
+
+                            int extra = host_end + 1;
+                            if (extra < raw_len) {
+                                DumpBytes("AfterHost", raw_stat + extra, raw_len - extra);
+                            }
+                        }
+
                         int r = stat_end + 1;
                         if (r + 22 <= received) {
-                            printf("  SlotsTotal: %d\n", *(unsigned int*)(buf + r));
-                            printf("  GameType: 0x%08X\n", *(unsigned int*)(buf + r + 4));
-                            printf("  Unknown: %d\n", *(unsigned int*)(buf + r + 8));
-                            printf("  SlotsOpen: %d\n", *(unsigned int*)(buf + r + 12));
-                            printf("  Uptime: %d\n", *(unsigned int*)(buf + r + 16));
-                            printf("  Port: %d\n", *(unsigned short*)(buf + r + 20));
+                            printf("  SlotsTotal: %u\n", le32(buf + r));
+                            printf("  GameType: 0x%08X\n", le32(buf + r + 4));
+                            printf("  Unknown: %u\n", le32(buf + r + 8));
+                            printf("  SlotsOpen: %u\n", le32(buf + r + 12));
+                            printf("  Uptime: %u\n", le32(buf + r + 16));
+                            printf("  Port: %u\n", le16(buf + r + 20));
                         }
                     }
                 }

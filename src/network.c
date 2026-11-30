@@ -1,5 +1,6 @@
 #include "hotjoin.h"
 #include "addresses.h"
+#include "diagnostics.h"
 #include <stdio.h>
 
 // Storm.dll network functions we'll hook
@@ -15,7 +16,24 @@ static int (WINAPI *Original_send)(SOCKET s, const char* buf, int len, int flags
 // Listen socket for incoming hot-join connections
 static SOCKET g_listen_socket = INVALID_SOCKET;
 static HANDLE g_listen_thread = NULL;
+static HANDLE g_listen_ready_event = NULL;
 static volatile BOOL g_listen_running = FALSE;
+static volatile BOOL g_listen_bound = FALSE;
+
+static void LogHexDump(const char* label, const uint8_t* data, int len) {
+    char line[128];
+    int pos = 0;
+
+    HotJoin_Log("%s (%d bytes):", label, len);
+    for (int i = 0; i < len; i++) {
+        pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", data[i]);
+        if ((i % 16) == 15 || i == len - 1) {
+            HotJoin_Log("  %s", line);
+            pos = 0;
+            line[0] = 0;
+        }
+    }
+}
 
 // ------------------------------------------------------------------
 // Parse W3GS_REQJOIN (0x1E) packet
@@ -51,14 +69,12 @@ static BOOL ParseJoinRequest(const uint8_t* data, int len, PendingPlayer* out) {
     memcpy(out->name, data + name_start, name_len);
     out->name[name_len] = 0;
 
-    // Internal IP follows after name + padding
+    // Internal sockaddr-ish block follows after name + 4 unknown bytes.
+    // GHost++ parses internal IP at name_len + 26 from packet start.
     int after_name = name_start + name_len + 1;
-    // Align to next position, then skip any remaining padding
-    // The internal sockaddr_in is 16 bytes
-    if (after_name + 16 <= len) {
-        // sockaddr_in: family(2) + port(2) + ip(4) + padding(8)
-        out->internal_port = *(uint16_t*)(data + after_name + 2);
-        out->internal_ip   = *(uint32_t*)(data + after_name + 4);
+    if (after_name + 10 <= len) {
+        out->internal_port = *(uint16_t*)(data + after_name + 4);
+        out->internal_ip   = *(uint32_t*)(data + after_name + 6);
     }
 
     out->pending = 1;
@@ -90,6 +106,8 @@ static DWORD WINAPI ListenThread(LPVOID param) {
     g_listen_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (g_listen_socket == INVALID_SOCKET) {
         HotJoin_Log("ListenThread: socket() failed err=%d", WSAGetLastError());
+        g_listen_bound = FALSE;
+        if (g_listen_ready_event) SetEvent(g_listen_ready_event);
         return 1;
     }
 
@@ -100,6 +118,8 @@ static DWORD WINAPI ListenThread(LPVOID param) {
         HotJoin_Log("ListenThread: bind(%d) failed err=%d", HOTJOIN_LISTEN_PORT, WSAGetLastError());
         closesocket(g_listen_socket);
         g_listen_socket = INVALID_SOCKET;
+        g_listen_bound = FALSE;
+        if (g_listen_ready_event) SetEvent(g_listen_ready_event);
         return 1;
     }
 
@@ -107,11 +127,15 @@ static DWORD WINAPI ListenThread(LPVOID param) {
         HotJoin_Log("ListenThread: listen() failed err=%d", WSAGetLastError());
         closesocket(g_listen_socket);
         g_listen_socket = INVALID_SOCKET;
+        g_listen_bound = FALSE;
+        if (g_listen_ready_event) SetEvent(g_listen_ready_event);
         return 1;
     }
 
     g_listen_running = TRUE;
+    g_listen_bound = TRUE;
     HotJoin_Log("ListenThread: listening on port %d", HOTJOIN_LISTEN_PORT);
+    if (g_listen_ready_event) SetEvent(g_listen_ready_event);
 
     while (g_listen_running) {
         struct sockaddr_in client_addr;
@@ -144,9 +168,18 @@ static DWORD WINAPI ListenThread(LPVOID param) {
             continue;
         }
         HotJoin_Log("ListenThread: received %d bytes, pkt=0x%02X", received, buf[1]);
+        LogHexDump("ListenThread: REQJOIN raw", buf, received);
+        Diag_DumpPacket("JOIN", "recv", "REQJOIN", buf, received);
 
         // Check if it's a valid W3GS join request
         if (received >= 4 && buf[0] == W3GS_HEADER && buf[1] == W3GS_REQJOIN) {
+            if (!Diag_AllowLobbyJoin()) {
+                HotJoin_Log("ListenThread: REJECTED - diagnostic mode '%s' blocks lobby join",
+                            Diag_ModeName());
+                closesocket(client);
+                continue;
+            }
+
             EnterCriticalSection(&g_hotjoin.lock);
 
             if (g_hotjoin.state != HOTJOIN_STATE_ENABLED) {
@@ -159,17 +192,22 @@ static DWORD WINAPI ListenThread(LPVOID param) {
 
                 if (ParseJoinRequest(buf, received, pp)) {
                     pp->socket = client;
+                    uint16_t req_listen_port = pp->external_port;
                     pp->external_ip = client_addr.sin_addr.s_addr;
                     pp->external_port = ntohs(client_addr.sin_port);
                     pp->player_id = HotJoin_FindFreeSlot();
 
-                    HotJoin_Log("ListenThread: player '%s' -> slot %d (open_slots=%d)",
-                                pp->name, pp->player_id, g_hotjoin.open_slot_count);
+                    HotJoin_Log("ListenThread: player '%s' -> slot %d req_port=%u tcp_source=%u internal_port=%u (open_slots=%d)",
+                                pp->name, pp->player_id, req_listen_port,
+                                pp->external_port, pp->internal_port,
+                                g_hotjoin.open_slot_count);
 
                     if (pp->player_id >= 0) {
+                        pp->accepted = 1;
+                        pp->pending = 0;
                         g_hotjoin.pending_count++;
                         client = INVALID_SOCKET;
-                        HotJoin_Log("ListenThread: ACCEPTED as pending[%d]", g_hotjoin.pending_count - 1);
+                        HotJoin_Log("ListenThread: AUTO-ACCEPTED as pending[%d]", g_hotjoin.pending_count - 1);
                     } else {
                         HotJoin_Log("ListenThread: REJECTED - no free slot");
                     }
@@ -194,9 +232,35 @@ static DWORD WINAPI ListenThread(LPVOID param) {
 // Install / remove network hook
 // ------------------------------------------------------------------
 BOOL HotJoin_InstallNetworkHook(void) {
+    DWORD wait_result;
+
+    if (g_listen_thread) return g_listen_bound;
+
+    g_listen_bound = FALSE;
+    if (g_listen_ready_event) {
+        CloseHandle(g_listen_ready_event);
+    }
+    g_listen_ready_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!g_listen_ready_event) {
+        HotJoin_Log("ListenThread: CreateEvent failed err=%lu", GetLastError());
+        return FALSE;
+    }
+
     // Start the listener thread on a separate port
     g_listen_thread = CreateThread(NULL, 0, ListenThread, NULL, 0, NULL);
-    return (g_listen_thread != NULL);
+    if (!g_listen_thread) {
+        HotJoin_Log("ListenThread: CreateThread failed err=%lu", GetLastError());
+        CloseHandle(g_listen_ready_event);
+        g_listen_ready_event = NULL;
+        return FALSE;
+    }
+
+    wait_result = WaitForSingleObject(g_listen_ready_event, 1000);
+    if (wait_result == WAIT_TIMEOUT) {
+        HotJoin_Log("ListenThread: bind status timeout");
+    }
+
+    return g_listen_bound;
 }
 
 void HotJoin_RemoveNetworkHook(void) {
@@ -212,4 +276,11 @@ void HotJoin_RemoveNetworkHook(void) {
         CloseHandle(g_listen_thread);
         g_listen_thread = NULL;
     }
+
+    if (g_listen_ready_event) {
+        CloseHandle(g_listen_ready_event);
+        g_listen_ready_event = NULL;
+    }
+
+    g_listen_bound = FALSE;
 }

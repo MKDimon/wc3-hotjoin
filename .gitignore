@@ -8,3 +8,8 @@ toolchain/
 *.7z
 *.zip
 *.rar
+*.obj
+.tmp/
+backups/
+*_backups/
+logs/

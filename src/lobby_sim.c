@@ -116,6 +116,7 @@ BOOL LobbySim_Process(LobbySimContext* ctx) {
                 pkt, sizeof(pkt),
                 g_broadcast.map_path,
                 g_broadcast.map_size,
+                0,
                 g_broadcast.map_crc,
                 g_broadcast.map_sha1
             );

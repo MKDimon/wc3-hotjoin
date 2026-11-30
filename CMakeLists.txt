@@ -14,6 +14,18 @@ add_library(hotjoin SHARED
     src/hotjoin.c
     src/natives.c
     src/network.c
+    src/storm.c
+    src/packets.c
+    src/inject.c
+    src/broadcast.c
+    src/lobby_sim.c
+    src/native_hook.c
+    src/udp_inject.c
+    src/udp_sniff.c
+    src/storm_hook.c
+    src/tcp_sniff.c
+    src/game_net.c
+    src/diagnostics.c
     src/hotjoin.def
 )
 

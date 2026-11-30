@@ -1,4 +1,6 @@
 #include "udp_sniff.h"
+#include "addresses.h"
+#include "broadcast.h"
 #include <winsock2.h>
 #include <windows.h>
 #include <stdint.h>
@@ -14,11 +16,20 @@ sendto_func_t UdpSniff_Real_sendto = NULL;
 static SOCKET g_wc3_socket = INVALID_SOCKET;
 static volatile int g_captured = 0;
 static uint32_t g_last_host_counter = 0;
-static uint32_t g_last_slots_used = 1;
-static uint32_t g_last_slots_avail = 2;
+static uint32_t g_last_slots_used = 0;
+static uint32_t g_last_slots_avail = 0;
 static HANDLE g_refresh_thread = NULL;
 static volatile int g_refresh_running = 0;
 static struct sockaddr_in g_bcast_addr;
+
+typedef struct {
+    HMODULE module;
+    char dll_name[64];
+    void* original;
+} UdpSniffHook;
+
+static UdpSniffHook g_sendto_hooks[32];
+static int g_sendto_hook_count = 0;
 
 SOCKET UdpSniff_GetWC3Socket(void) {
     return g_wc3_socket;
@@ -36,12 +47,24 @@ static DWORD WINAPI RefreshThread(LPVOID param) {
     while (g_refresh_running) {
         Sleep(4000);
         if (g_wc3_socket != INVALID_SOCKET && g_last_host_counter != 0 && UdpSniff_Real_sendto) {
+            int total = 0;
+            int used = 0;
+            int open = 0;
             uint8_t pkt[16] = {
                 0xF7, 0x32, 0x10, 0x00,
                 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x00, 0x00, 0x00
             };
+
+            if (Broadcast_GetSlotCounts(&total, &used, &open) && open > 0) {
+                g_last_slots_used = (uint32_t)used;
+                g_last_slots_avail = (uint32_t)open;
+            }
+            if (g_last_slots_used == 0 && g_last_slots_avail == 0) {
+                continue;
+            }
+
             *(uint32_t*)(pkt + 4) = g_last_host_counter;
             *(uint32_t*)(pkt + 8) = g_last_slots_used;
             *(uint32_t*)(pkt + 12) = g_last_slots_avail;
@@ -61,7 +84,27 @@ void UdpSniff_BlockDecreategame(int block) {
 
 static int WSAAPI Hooked_sendto(SOCKET s, const char* buf, int len, int flags,
                                  const struct sockaddr* to, int tolen) {
-    // Pure pass-through — zero processing
+    if (buf && len >= 4 && (uint8_t)buf[0] == W3GS_HEADER) {
+        uint8_t id = (uint8_t)buf[1];
+        uint16_t pkt_len = *(const uint16_t*)(buf + 2);
+
+        if (pkt_len <= len) {
+            if (id == W3GS_GAMEINFO) {
+                g_wc3_socket = s;
+                Broadcast_SetCapturedGameInfo((const uint8_t*)buf, pkt_len);
+                HotJoin_Log("UdpSniff: captured outgoing GAMEINFO (%d bytes)", pkt_len);
+            } else if (id == W3GS_CREATEGAME || id == W3GS_REFRESHGAME || id == W3GS_SEARCHGAME) {
+                g_wc3_socket = s;
+            }
+
+            if (id == W3GS_REFRESHGAME && pkt_len >= 16) {
+                g_last_host_counter = *(const uint32_t*)(buf + 4);
+                g_last_slots_used = *(const uint32_t*)(buf + 8);
+                g_last_slots_avail = *(const uint32_t*)(buf + 12);
+            }
+        }
+    }
+
     return Real_sendto(s, buf, len, flags, to, tolen);
 }
 
@@ -98,8 +141,24 @@ static BOOL PatchIAT(HMODULE mod, const char* dll_name, void* old_func, void* ne
     return FALSE;
 }
 
-static HMODULE g_hooked_module = NULL;
-static char g_hooked_dll[64] = {0};
+static int UdpSniff_RecordHook(HMODULE module,
+                               const char* dll_name,
+                               void* original) {
+    if (!module || !dll_name || !original ||
+        g_sendto_hook_count >= (int)(sizeof(g_sendto_hooks) / sizeof(g_sendto_hooks[0]))) {
+        return 0;
+    }
+
+    g_sendto_hooks[g_sendto_hook_count].module = module;
+    strncpy(g_sendto_hooks[g_sendto_hook_count].dll_name,
+            dll_name,
+            sizeof(g_sendto_hooks[g_sendto_hook_count].dll_name) - 1);
+    g_sendto_hooks[g_sendto_hook_count].dll_name[
+        sizeof(g_sendto_hooks[g_sendto_hook_count].dll_name) - 1] = 0;
+    g_sendto_hooks[g_sendto_hook_count].original = original;
+    g_sendto_hook_count++;
+    return 1;
+}
 
 BOOL UdpSniff_Install(void) {
     HMODULE ws2 = GetModuleHandleA("ws2_32.dll");
@@ -116,7 +175,10 @@ BOOL UdpSniff_Install(void) {
     HotJoin_Log("UdpSniff: ws2_32 sendto=0x%08X, wsock32 sendto=0x%08X",
                 (uintptr_t)Real_sendto, (uintptr_t)sendto_wsock32);
 
-    // Enumerate ALL loaded modules
+    memset(g_sendto_hooks, 0, sizeof(g_sendto_hooks));
+    g_sendto_hook_count = 0;
+
+    // Enumerate loaded modules and patch every WC3-facing sendto import.
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
     if (snap == INVALID_HANDLE_VALUE) {
         HotJoin_Log("UdpSniff: CreateToolhelp32Snapshot failed");
@@ -127,22 +189,27 @@ BOOL UdpSniff_Install(void) {
     me.dwSize = sizeof(me);
     int tried = 0, found = 0;
 
-    // Try hooking ONLY Game.dll (not war3.exe)
-    if (sendto_wsock32) {
-        Real_sendto = sendto_wsock32;
-    }
-
     if (Module32First(snap, &me)) {
         do {
             tried++;
-            // Only hook Game.dll
-            if (_stricmp(me.szModule, "Game.dll") == 0 && sendto_wsock32) {
+            if (_stricmp(me.szModule, "Game.dll") != 0 &&
+                _stricmp(me.szModule, "war3.exe") != 0) {
+                continue;
+            }
+
+            if (sendto_wsock32) {
                 if (PatchIAT(me.hModule, "wsock32.dll", sendto_wsock32, Hooked_sendto)) {
-                    g_hooked_module = me.hModule;
-                    strncpy(g_hooked_dll, "wsock32.dll", sizeof(g_hooked_dll));
-                    HotJoin_Log("UdpSniff: HOOKED sendto in Game.dll only");
+                    UdpSniff_RecordHook(me.hModule, "wsock32.dll", sendto_wsock32);
+                    HotJoin_Log("UdpSniff: HOOKED %s wsock32.dll!sendto",
+                                me.szModule);
                     found++;
                 }
+            }
+            if (PatchIAT(me.hModule, "ws2_32.dll", Real_sendto, Hooked_sendto)) {
+                UdpSniff_RecordHook(me.hModule, "ws2_32.dll", Real_sendto);
+                HotJoin_Log("UdpSniff: HOOKED %s ws2_32.dll!sendto",
+                            me.szModule);
+                found++;
             }
         } while (Module32Next(snap, &me));
     }
@@ -159,8 +226,18 @@ void UdpSniff_Remove(void) {
         CloseHandle(g_refresh_thread);
         g_refresh_thread = NULL;
     }
-    if (g_hooked_module && Real_sendto && g_hooked_dll[0]) {
-        PatchIAT(g_hooked_module, g_hooked_dll, Hooked_sendto, Real_sendto);
-        HotJoin_Log("UdpSniff: hook removed");
+    for (int i = 0; i < g_sendto_hook_count; i++) {
+        if (g_sendto_hooks[i].module &&
+            g_sendto_hooks[i].dll_name[0] &&
+            g_sendto_hooks[i].original) {
+            PatchIAT(g_sendto_hooks[i].module,
+                     g_sendto_hooks[i].dll_name,
+                     Hooked_sendto,
+                     g_sendto_hooks[i].original);
+            HotJoin_Log("UdpSniff: removed %s sendto hook",
+                        g_sendto_hooks[i].dll_name);
+        }
     }
+    memset(g_sendto_hooks, 0, sizeof(g_sendto_hooks));
+    g_sendto_hook_count = 0;
 }

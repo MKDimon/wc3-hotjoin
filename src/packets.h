@@ -34,12 +34,12 @@ typedef struct {
 } W3GSSockAddr;
 
 // W3GS_INCOMING_ACTION (0x0C) - TimeSlot/Turn
-// Header + uint16_t send_interval + uint16_t crc16 + [action_blocks...]
+// Empty: Header + uint16_t send_interval
+// With actions: Header + uint16_t send_interval + low uint16_t crc32 + [action_blocks...]
 typedef struct {
     W3GSHeader header;
     uint16_t   send_interval;  // milliseconds since last turn
-    uint16_t   crc16;          // checksum
-    // followed by action data blocks
+    // optionally followed by crc + action data blocks
 } W3GSIncomingAction;
 
 // Action block header within a turn
@@ -73,8 +73,16 @@ int Packets_BuildSlotInfo(uint8_t* buf, int bufsize,
 int Packets_BuildPlayerLeft(uint8_t* buf, int bufsize,
                             uint8_t player_id, uint32_t reason);
 
+int Packets_BuildPingFromHost(uint8_t* buf, int bufsize,
+                              uint32_t ping_value);
+
 int Packets_BuildEmptyAction(uint8_t* buf, int bufsize,
                              uint16_t send_interval);
+
+int Packets_BuildIncomingAction(uint8_t* buf, int bufsize,
+                                uint16_t send_interval,
+                                const uint8_t* action_blocks,
+                                int action_blocks_len);
 
 int Packets_BuildChatFromHost(uint8_t* buf, int bufsize,
                               uint8_t from_player,
@@ -91,5 +99,17 @@ int Packets_BuildSlotInfoJoin(uint8_t* buf, int bufsize,
 int Packets_BuildMapCheck(uint8_t* buf, int bufsize,
                           const char* map_path,
                           uint32_t map_size,
-                          uint32_t map_crc,
+                          uint32_t file_crc,
+                          uint32_t map_xoro,
                           uint32_t map_sha1[5]);
+
+int Packets_BuildStartDownload(uint8_t* buf, int bufsize,
+                               uint8_t from_player);
+
+int Packets_BuildMapPart(uint8_t* buf, int bufsize,
+                         uint8_t from_player,
+                         uint8_t to_player,
+                         uint32_t start,
+                         const uint8_t* map_data,
+                         uint32_t map_size,
+                         uint32_t chunk_crc);

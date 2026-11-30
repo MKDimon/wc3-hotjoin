@@ -64,17 +64,17 @@ typedef struct {
 typedef void (__cdecl *SNETEVENTPROC)(SNETEVENT* evt);
 
 // Function typedefs
-typedef BOOL (__cdecl *SNetSendMessage_t)(int playerID, void* data, DWORD databytes);
-typedef BOOL (__cdecl *SNetReceiveMessage_t)(int* senderplayerid, void** data, DWORD* databytes);
-typedef BOOL (__cdecl *SNetReceiveTurns_t)(int a1, int arraysize, void** arraydata, DWORD* arraydatabytes, DWORD* arrayplayerstatus);
-typedef BOOL (__cdecl *SNetSendTurn_t)(void* data, DWORD databytes);
-typedef BOOL (__cdecl *SNetGetNumPlayers_t)(int* firstplayerid, int* lastplayerid, int* activeplayers);
-typedef BOOL (__cdecl *SNetGetPlayerName_t)(int playerid, char* buffer, DWORD buffersize);
-typedef BOOL (__cdecl *SNetDropPlayer_t)(int playerid, DWORD flags);
-typedef BOOL (__cdecl *SNetSetGameMode_t)(DWORD modeFlags, BOOL makePublic);
-typedef BOOL (__cdecl *SNetGetGameInfo_t)(int type, void* dst, DWORD length, DWORD* byteswritten);
-typedef BOOL (__cdecl *SNetRegisterEventHandler_t)(int eventType, SNETEVENTPROC callback);
-typedef BOOL (__cdecl *SNetGetPlayerNames_t)(char** names);
+typedef BOOL (WINAPI *SNetSendMessage_t)(int playerID, void* data, DWORD databytes);
+typedef BOOL (WINAPI *SNetReceiveMessage_t)(int* senderplayerid, void** data, DWORD* databytes);
+typedef BOOL (WINAPI *SNetReceiveTurns_t)(int a1, int arraysize, void** arraydata, DWORD* arraydatabytes, DWORD* arrayplayerstatus);
+typedef BOOL (WINAPI *SNetSendTurn_t)(void* data, DWORD databytes);
+typedef BOOL (WINAPI *SNetGetNumPlayers_t)(int* firstplayerid, int* lastplayerid, int* activeplayers);
+typedef BOOL (WINAPI *SNetGetPlayerName_t)(int playerid, char* buffer, DWORD buffersize);
+typedef BOOL (WINAPI *SNetDropPlayer_t)(int playerid, DWORD flags);
+typedef BOOL (WINAPI *SNetSetGameMode_t)(DWORD modeFlags, BOOL makePublic);
+typedef BOOL (WINAPI *SNetGetGameInfo_t)(int type, void* dst, DWORD length, DWORD* byteswritten);
+typedef BOOL (WINAPI *SNetRegisterEventHandler_t)(int eventType, SNETEVENTPROC callback);
+typedef BOOL (WINAPI *SNetGetPlayerNames_t)(char** names);
 
 // Storm function pointers (resolved at runtime)
 typedef struct {

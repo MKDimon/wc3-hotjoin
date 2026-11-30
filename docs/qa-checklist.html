@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HotJoin — QA чеклист аудита 2026-06-14</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --panel2:#1c232d; --border:#2b333d;
+    --fg:#e6edf3; --muted:#8b949e; --accent:#3fb950; --accent2:#58a6ff;
+    --warn:#d29922; --crash:#f85149; --high:#db6d28; --med:#d29922; --low:#6e7681;
+    --chip:#21262d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 "Segoe UI",system-ui,sans-serif;padding-bottom:80px}
+  header{padding:24px 20px 12px;max-width:980px;margin:0 auto}
+  h1{margin:0 0 4px;font-size:24px}
+  .sub{color:var(--muted);font-size:13px}
+  .bar{position:sticky;top:0;z-index:10;background:rgba(14,17,22,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--border);padding:10px 20px}
+  .bar .wrap{max-width:980px;margin:0 auto;display:flex;align-items:center;gap:14px}
+  .track{flex:1;height:8px;background:var(--panel2);border-radius:6px;overflow:hidden}
+  .fill{height:100%;width:0;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .25s}
+  .count{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px;white-space:nowrap}
+  button.reset{background:var(--chip);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+  button.reset:hover{border-color:var(--accent2)}
+  main{max-width:980px;margin:0 auto;padding:8px 20px}
+  section{background:var(--panel);border:1px solid var(--border);border-radius:10px;margin:16px 0;overflow:hidden}
+  .shead{display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--panel2);border-bottom:1px solid var(--border)}
+  .shead h2{margin:0;font-size:16px;flex:1}
+  .tag{font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:20px;background:var(--chip);color:var(--muted)}
+  .sevc{color:#fff}
+  .sprog{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+  .done-mark{color:var(--accent);font-weight:700}
+  ul{list-style:none;margin:0;padding:6px 0}
+  li{display:flex;gap:12px;align-items:flex-start;padding:10px 16px;cursor:pointer;border-top:1px solid transparent}
+  li:hover{background:var(--panel2)}
+  li input{margin-top:3px;width:17px;height:17px;accent-color:var(--accent);flex:none;pointer-events:none}
+  .txt{flex:1}
+  .act{font-weight:600}
+  .exp{color:var(--muted);font-size:13px;margin-top:2px}
+  li.checked .act{text-decoration:line-through;color:var(--muted)}
+  code,kbd{background:var(--chip);border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:12px;font-family:"Cascadia Code",Consolas,monospace}
+  kbd{border-bottom-width:2px}
+  .note{margin:8px 16px;padding:8px 12px;background:rgba(210,153,34,.08);border-left:3px solid var(--warn);border-radius:4px;color:#e8d8a8;font-size:13px}
+  .sev-crash{background:var(--crash)} .sev-high{background:var(--high)} .sev-med{background:var(--med)} .sev-low{background:var(--low)}
+</style>
+</head>
+<body>
+<header>
+  <h1>HotJoin — QA чеклист аудита</h1>
+  <div class="sub">2026-06-14 · все 12 дефектов аудита ИСПРАВЛЕНЫ (автономный режим), сборка зелёная, прогнан состязательный ревью диффа. Отметь то, что проверил руками. Отметки локальные (ключ <code>-v2</code>).</div>
+</header>
+
+<div class="bar"><div class="wrap">
+  <div class="track"><div class="fill" id="fill"></div></div>
+  <div class="count" id="count">0 / 0 проверено</div>
+  <button class="reset" id="reset">Сбросить</button>
+</div></div>
+
+<main id="root"></main>
+
+<script id="data" type="application/json">
+{
+  "sections":[
+    {
+      "title":"Фиксы по детерминизму (главная задача — rng sync)",
+      "tag":"determinism",
+      "items":[
+        {"act":"M1: HotJoin_GetSyncSeed не отдаёт seed, пока observed_slotinfo_seed==FALSE","exp":"Зайти джойнером в уже идущую игру; в trace-логе убедиться, что seed берётся из observed-slotinfo / CNetGlueApplyStartSetup, а не GetTickCount(). Сравнить seed хоста и джойнера — должны совпасть."},
+        {"act":"L1: торможение/lock на g_inject.slots/random_seed между потоками","exp":"После наблюдения SLOTINFO на sniff-потоке seed и слоты, отданные джойнеру в SLOTINFOJOIN, консистентны (один и тот же снимок). Проверить по дампу пакета."},
+        {"act":"Контрольный замер world-hash (enable_world_sync_apply=0)","exp":"Прогнать compare_worldsync.ps1: host tag=10 vs client tag=21. Расхождение должно сместиться/исчезнуть после фикса seed."}
+      ]
+    },
+    {
+      "title":"Фиксы по живучести хот-джойна",
+      "tag":"lifecycle",
+      "items":[
+        {"act":"H1: 5-я и последующие попытки захода работают","exp":"В одной игре дать джойнеру упасть/выйти 4 раза подряд (провал map-check или ручной выход), затем зайти 5-й раз. Должен зайти, а не получить тихий отказ BeginPlayerInjection 'too many concurrent injections'."},
+        {"act":"H1: слот реально освобождается после выхода","exp":"После выхода джойнера в логе есть 'released slot ... after failed/leave' и счётчик inject_count уменьшился (или слот переиспользован)."}
+      ]
+    },
+    {
+      "title":"Фиксы по LAN-видимости и сети",
+      "tag":"network",
+      "items":[
+        {"act":"H2: критическая секция broadcast инициализирована до установки хуков","exp":"В логе InitializeCriticalSection брдкаста идёт ДО первого Hooked_sendto. Под нагрузкой (хост создаёт игру + JASS HotJoin_Enable) нет рваных map_path/host в GAMEINFO."},
+        {"act":"H2: джойнер стабильно видит идущую игру","exp":"10 повторных открытий LAN-списка подряд: игра видна каждый раз, имя/карта/счётчик не мигают и не пропадают."},
+        {"act":"L2: host counter в CREATEGAME/REFRESHGAME совпадает с GAMEINFO","exp":"В дампе пакетов CREATEGAME/REFRESHGAME/GAMEINFO несут ОДИН host counter (не 888 vs реальный). LAN-список не дублирует/не теряет запись."},
+        {"act":"C1: строковые нативы не крешат (если используются картой)","exp":"Вызвать из JASS HotJoin_GetVersion / SetGameName / SetMapPath / GetPendingPlayerName. Нет вылета, строки корректны (после фикса __thiscall typedef)."}
+      ]
+    },
+    {
+      "title":"Данные/парсинг пакетов",
+      "tag":"parsing",
+      "items":[
+        {"act":"M2: 7-байтный INCOMING_ACTION не вызывает over-read","exp":"Guard в AppendPacketExtra стал pkt_len>=8. Прогон обычной партии не падает на границе буфера (косвенно: длительная игра без AV в сетевом потоке)."},
+        {"act":"L4: короткий REQJOIN не утекает соседние байты в дамп","exp":"Зайти с именем без NUL-добивки / коротким REQJOIN; в дампе REQJOIN name не содержит мусора за длиной пакета."},
+        {"act":"L3: отправка LEAVEREQ не тормозит сетевой поток","exp":"При выходе игрока нет заметного фриза; stack-scan ушёл за Real_send или под диаг-флаг."}
+      ]
+    },
+    {
+      "title":"Карта-загрузка (только если нужны большие карты)",
+      "tag":"map-dl",
+      "items":[
+        {"act":"H3+M3: карта > 3.4 МБ докачивается","exp":"Хост-сайд даунлоад карты ~5 МБ доходит до конца (батчинг частей + idle-таймаут вместо абсолютного 120с). Для текущей HotJoinTest (~23 КБ) — N/A, пропустить."},
+        {"act":"M3: активная закачка не убивается по wall-clock","exp":"Долгая, но прогрессирующая закачка не падает в INJECT_JOIN_FAILED по таймеру: state_tick обновляется на каждом MAPPARTOK."}
+      ]
+    },
+    {
+      "title":"Сборка/платформа",
+      "tag":"build",
+      "items":[
+        {"act":"H4: CMake-сборка линкуется","exp":"Добавить diagnostics.c в CMakeLists.txt. <kbd>cmake -A Win32 -B build</kbd> + <kbd>cmake --build build</kbd> проходит без unresolved Diag_*. (build.bat не затронут.)"},
+        {"act":"Регрессия: build.bat собирает чисто","exp":"<kbd>&amp; \"C:\\Raznoe\\wc3_hotjoin\\build.bat\"</kbd> — Build successful, размер mix вырос относительно прошлого, новых warning по тронутым файлам нет."}
+      ]
+    },
+    {
+      "title":"Регрессия (общая)",
+      "tag":"регрессия",
+      "items":[
+        {"act":"Полный happy-path хот-джойна","exp":"Хост создаёт HotJoinTest → джойнер видит в LAN → заходит → -hotstart → ACTIVE → обоюдные приказы (NetCommandOrder/Select) на обоих клиентах."},
+        {"act":"Нет новых вылетов / 10054 после правок","exp":"Тот же сценарий, что работал 18.05, не регрессировал: джойнер доходит до игры, нет немедленного reset сокета."},
+        {"act":"В руте WC3 только hotjoin.mix + GameDll_fix_mapsize_limit.mix","exp":"Никаких лишних .mix (мультимикс = дубль хуков = краш). Бэкап старого mix в mix_backups."}
+      ]
+    }
+  ]
+}
+</script>
+
+<script>
+(function(){
+  var KEY="hotjoin_qa_audit_v2";
+  var root=document.getElementById("root");
+  var data=JSON.parse(document.getElementById("data").textContent);
+  var state=load();
+
+  function load(){ try{ return JSON.parse(localStorage.getItem(KEY)||"{}")||{}; }catch(e){ return {}; } }
+  function save(){ try{ localStorage.setItem(KEY,JSON.stringify(state)); }catch(e){} }
+
+  // build DOM
+  data.sections.forEach(function(sec,si){
+    var s=document.createElement("section");
+    var head=document.createElement("div"); head.className="shead";
+    head.innerHTML='<h2></h2><span class="tag">'+sec.tag+'</span><span class="sprog" data-sp="'+si+'"></span>';
+    head.querySelector("h2").textContent=sec.title;
+    s.appendChild(head);
+    if(sec.note){ var n=document.createElement("div"); n.className="note"; n.textContent=sec.note; s.appendChild(n); }
+    var ul=document.createElement("ul");
+    sec.items.forEach(function(it,ii){
+      var id="c_"+si+"_"+ii;
+      var li=document.createElement("li"); li.dataset.id=id;
+      var cb=document.createElement("input"); cb.type="checkbox"; cb.id=id; cb.checked=!!state[id];
+      var box=document.createElement("div"); box.className="txt";
+      var a=document.createElement("div"); a.className="act"; a.textContent=it.act;
+      var e=document.createElement("div"); e.className="exp"; e.innerHTML=it.exp;
+      box.appendChild(a); box.appendChild(e);
+      li.appendChild(cb); li.appendChild(box);
+      if(cb.checked) li.classList.add("checked");
+      cb.addEventListener("change",function(){
+        state[id]=cb.checked;
+        li.classList.toggle("checked",cb.checked);
+        render(); save();
+      });
+      li.addEventListener("click",function(ev){
+        if(ev.target===cb) return;
+        cb.checked=!cb.checked;
+        cb.dispatchEvent(new Event("change"));
+      });
+      ul.appendChild(li);
+    });
+    s.appendChild(ul);
+    root.appendChild(s);
+  });
+
+  function render(){
+    var total=0, done=0;
+    data.sections.forEach(function(sec,si){
+      var st=0,sd=0;
+      sec.items.forEach(function(it,ii){ var id="c_"+si+"_"+ii; st++; total++; if(state[id]){sd++;done++;} });
+      var sp=document.querySelector('[data-sp="'+si+'"]');
+      if(sp) sp.innerHTML=(sd===st&&st>0? '<span class="done-mark">✓ </span>':'')+sd+"/"+st;
+    });
+    var pct=total? Math.round(done/total*100):0;
+    document.getElementById("fill").style.width=pct+"%";
+    document.getElementById("count").textContent=done+" / "+total+" проверено";
+  }
+
+  document.getElementById("reset").addEventListener("click",function(){
+    state={};
+    document.querySelectorAll('#root input[type=checkbox]').forEach(function(cb){
+      cb.checked=false; cb.closest("li").classList.remove("checked");
+    });
+    render(); save();
+  });
+
+  render(); // ALWAYS render before any save, so counter never freezes
+})();
+</script>
+</body>
+</html>
