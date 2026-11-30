@@ -1,6 +1,7 @@
 #include "hotjoin.h"
 #include "addresses.h"
 #include "diagnostics.h"
+#include "storm_hook.h"
 #include <stdio.h>
 
 // Storm.dll network functions we'll hook
@@ -168,6 +169,16 @@ static DWORD WINAPI ListenThread(LPVOID param) {
             continue;
         }
         HotJoin_Log("ListenThread: received %d bytes, pkt=0x%02X", received, buf[1]);
+
+        // Sideband .w3z checkpoint download request ("HJW3Z1") on the same port 6120
+        if (received >= 6 && memcmp(buf, HOTJOIN_W3Z_REQ, 6) == 0) {
+            HotJoin_Log("ListenThread: serving .w3z checkpoint to %s:%d",
+                        inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+            StormHook_ServeW3zCheckpoint(client);
+            closesocket(client);
+            continue;
+        }
+
         LogHexDump("ListenThread: REQJOIN raw", buf, received);
         Diag_DumpPacket("JOIN", "recv", "REQJOIN", buf, received);
 

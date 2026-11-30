@@ -533,9 +533,23 @@ static int WSAAPI Hooked_recv_wsock32(SOCKET s, char* buf, int len, int flags) {
     return ret;
 }
 
+static void TrackHotJoinTargetOnSend(SOCKET s, const char* buf, int len) {
+    if (len >= 4 && (uint8_t)buf[0] == W3GS_HEADER && (uint8_t)buf[1] == W3GS_REQJOIN) {
+        struct sockaddr_in peer;
+        int peer_len = sizeof(peer);
+        if (getpeername(s, (struct sockaddr*)&peer, &peer_len) == 0 &&
+            ntohs(peer.sin_port) == 6120) {
+            StormHook_SetJoinHostIp(peer.sin_addr.s_addr);
+        } else {
+            StormHook_SetJoinHostIp(0);
+        }
+    }
+}
+
 static int WSAAPI Hooked_send_wsock32(SOCKET s, const char* buf, int len, int flags) {
     void* caller = HOTJOIN_RETURN_ADDRESS();
     if (len > 0) {
+        TrackHotJoinTargetOnSend(s, buf, len);
         LogW3GSBuffer("send/wsock32", s, (const uint8_t*)buf, len, caller);
     }
     return Real_send_wsock32(s, buf, len, flags);
@@ -553,6 +567,7 @@ static int WSAAPI Hooked_recv_ws2(SOCKET s, char* buf, int len, int flags) {
 static int WSAAPI Hooked_send_ws2(SOCKET s, const char* buf, int len, int flags) {
     void* caller = HOTJOIN_RETURN_ADDRESS();
     if (len > 0) {
+        TrackHotJoinTargetOnSend(s, buf, len);
         LogW3GSBuffer("send/ws2", s, (const uint8_t*)buf, len, caller);
     }
     return Real_send_ws2(s, buf, len, flags);

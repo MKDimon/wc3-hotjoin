@@ -578,6 +578,11 @@ int HotJoin_GetRuntimeRoleValue(void) {
     return (int)InterlockedCompareExchange(&g_runtime_role, 0, 0);
 }
 
+void HotJoin_SetRuntimeRoleValue(int role) {
+    InterlockedExchange(&g_runtime_role, (LONG)role);
+    HotJoin_Log("HotJoin: runtime role set to %d", role);
+}
+
 // native HotJoin_ReportMapHash takes integer tag, integer hash, integer units, integer aux returns nothing
 static int __cdecl Native_HotJoin_ReportMapHash(int tag, int hash, int units, int aux) {
     int role = (int)InterlockedCompareExchange(&g_runtime_role, 0, 0);

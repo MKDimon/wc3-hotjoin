@@ -104,6 +104,9 @@ typedef struct {
     uint32_t        replay_sent_action_turns;
     DWORD           replay_tick;
     BOOL            wait_barrier_set;
+    BOOL            w3z_checkpoint_requested;
+    DWORD           w3z_checkpoint_req_tick;
+    uint32_t        w3z_checkpoint_seq;
     W3GSSockAddr    external_addr;
     W3GSSockAddr    internal_addr;
 } InjectContext;

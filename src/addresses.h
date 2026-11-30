@@ -23,7 +23,12 @@
 // sub_6F3AF8D0: void __fastcall(const char* path_ecx, int show_ui_edx)
 #define OFF_SAVE_GAME_CORE      0x3AF8D0
 #define OFF_LOAD_GAME_CORE      0x3AFE90
+#define OFF_LOAD_NEW_MAP        0x3B0750   // void __thiscall(void* game_state), prologue=7
 #define OFF_NETGLUE_START_SAVED 0x5C1270
+#define OFF_NETGLUE_OPEN_W3Z    0x5C24E0   // int __thiscall(const char* rel_path)
+#define OFF_NETGLUE_CLOSE_W3Z   0x5BD1C0   // int __cdecl(void)
+#define OFF_NETGLUE_POST_W3Z    0x5C0EE0   // void __thiscall(uintptr_t w3z_reader)
+#define OFF_W3Z_READER_GLOBAL   0xACCE88   // dword_6FACCE88
 // Permanent WC3 1.26a .w3z loader bugfixes (long UTF-8 strings + 8192-element JASS arrays)
 #define OFF_W3Z_READ_STRING     0x309A00   // int __fastcall(int stream, int str_obj), prologue=6
 #define OFF_W3Z_STREAM_READ_STR 0x4C2E10   // int __thiscall(int stream, char* dst, uint32_t max_len), prologue=5

@@ -2062,6 +2062,13 @@ static BOOL Inject_MarkReadyLobby(InjectContext* ctx, const char* reason, BOOL m
                 ctx->assigned_pid, reason ? reason : "-", map_verified ? 1 : 0);
     Inject_SetState(ctx, INJECT_JOIN_READY_LOBBY);
     if (map_verified && Inject_IsHostGameStarted()) {
+        if (!ctx->w3z_checkpoint_requested) {
+            ctx->w3z_checkpoint_requested = TRUE;
+            ctx->w3z_checkpoint_req_tick = GetTickCount();
+            StormHook_RequestW3zCheckpoint();
+            HotJoin_Log("Inject: pid=%d requested on-demand .w3z checkpoint on READY_LOBBY",
+                        ctx->assigned_pid);
+        }
         if (Diag_AutoHotstartEnabled()) {
             HotJoin_Log("Inject: pid=%d host already in game; auto-hotstart armed after %d ms lobby settle",
                         ctx->assigned_pid, HOTJOIN_AUTO_HOTSTART_DELAY_MS);
@@ -2506,6 +2513,18 @@ static void Inject_BeginReplayCatchup(InjectContext* ctx) {
 
     Inject_GetReplayWindow(&start_seq, &next_seq, &count, &dropped, &dropped_large);
 
+    if (ctx->w3z_checkpoint_seq > 0 &&
+        ctx->w3z_checkpoint_seq >= start_seq &&
+        ctx->w3z_checkpoint_seq <= next_seq) {
+        HotJoin_Log("Replay: pid=%u using .w3z checkpoint tail start_seq=%lu (was %lu, live=%lu, tail=%lu turns)",
+                    ctx->assigned_pid,
+                    (unsigned long)ctx->w3z_checkpoint_seq,
+                    (unsigned long)start_seq,
+                    (unsigned long)next_seq,
+                    (unsigned long)(next_seq - ctx->w3z_checkpoint_seq));
+        start_seq = ctx->w3z_checkpoint_seq;
+    }
+
     ctx->replay_started_seq = start_seq;
     ctx->replay_next_seq = start_seq;
     ctx->replay_target_seq = next_seq;
@@ -2584,34 +2603,27 @@ static uint32_t Inject_CalcActionCRC32(const uint8_t* data, size_t len) {
 }
 
 static void Inject_EmitSyncedJoinEvent(InjectContext* ctx) {
-    /* Valid W3GS SyncStoredInteger (0x6B):
-       [0x6B]["HotJoin\0"]["join\0"]["slot\0"][uint32_t slot LE] = 23 bytes.
-       Routed through NetRouter so host, joiner, and future replay catchups
-       unpack it on the exact same game turn. */
-    uint8_t payload[4 + 23];
-    uint8_t* act = payload + 4;
+    /* Queue a genuine local CNetCommandSyncStoreInteger (0x6B) via Game.dll+0x441550
+       on the host's own client stack. This produces a 100% native 0x6B action
+       attributed to host pid=1 that BOTH host and joiner accept and unpack on
+       the exact same game turn. */
+    typedef void (__fastcall *QueueSyncInt_t)(const char* cache_name,
+                                              const char* mission_key,
+                                              const char* key_str,
+                                              const void* val_obj);
+    uint32_t fake_val_obj[8];
     uint32_t slot;
-    uint32_t crc;
-    int routed;
 
-    if (!ctx) return;
+    if (!ctx || !g_gamedll) return;
     slot = (uint32_t)ctx->assigned_player_slot;
+    memset(fake_val_obj, 0, sizeof(fake_val_obj));
+    fake_val_obj[6] = slot; /* sub_6F441550 reads *(DWORD*)(a2 + 24) */
 
-    act[0] = 0x6B;
-    memcpy(act + 1,  "HotJoin", 8);
-    memcpy(act + 9,  "join",    5);
-    memcpy(act + 14, "slot",    5);
-    memcpy(act + 19, &slot,     4);
-
-    crc = Inject_CalcActionCRC32(act, 23);
-    memcpy(payload, &crc, 4);
-
-    routed = GameNet_InjectClientTurn(ctx->assigned_pid,
-                                      payload,
-                                      (uint16_t)sizeof(payload),
-                                      g_inject.turn_interval_ms);
-    HotJoin_Log("Inject: emitted synced join event pid=%d slot=%lu routed=%d",
-                ctx->assigned_pid, (unsigned long)slot, routed);
+    const char* pname = (ctx->player_name[0] != '\0') ? ctx->player_name : "Player";
+    QueueSyncInt_t queue_sync = (QueueSyncInt_t)((uintptr_t)g_gamedll + 0x441550);
+    queue_sync("HotJoin", "join", pname, fake_val_obj);
+    HotJoin_Log("Inject: queued native host SyncStoredInteger(0x6B) for joiner_pid=%d slot=%lu name='%s'",
+                ctx->assigned_pid, (unsigned long)slot, pname);
 }
 
 static BOOL Inject_ActivateAfterCatchup(InjectContext* ctx) {
@@ -3803,6 +3815,31 @@ int Inject_StartReadyPlayers(void) {
             continue;
         }
 
+        if (!ctx->w3z_checkpoint_requested) {
+            ctx->w3z_checkpoint_requested = TRUE;
+            ctx->w3z_checkpoint_req_tick = GetTickCount();
+            StormHook_RequestW3zCheckpoint();
+            HotJoin_Log("Inject_StartReadyPlayers: pid=%d requested .w3z checkpoint; deferring start",
+                        ctx->assigned_pid);
+            continue;
+        }
+        {
+            uint32_t save_seq = 0;
+            if (!StormHook_IsW3zCheckpointReady(&save_seq)) {
+                if (GetTickCount() - ctx->w3z_checkpoint_req_tick < 8000) {
+                    HotJoin_Log("Inject_StartReadyPlayers: pid=%d waiting for .w3z checkpoint",
+                                ctx->assigned_pid);
+                    continue;
+                }
+                HotJoin_Log("Inject_StartReadyPlayers: pid=%d .w3z checkpoint timeout; falling back to full replay",
+                            ctx->assigned_pid);
+            } else {
+                ctx->w3z_checkpoint_seq = save_seq;
+                HotJoin_Log("Inject_StartReadyPlayers: pid=%d .w3z checkpoint ready at save_seq=%lu",
+                            ctx->assigned_pid, (unsigned long)save_seq);
+            }
+        }
+
         if (Inject_ProceedToLoading(ctx, "explicit hotjoin start")) {
             started++;
         }
@@ -4100,6 +4137,27 @@ void Inject_OnGameTick(void) {
             Inject_IsHostGameStarted() &&
             Diag_AutoHotstartEnabled() &&
             now - ctx->state_tick >= HOTJOIN_AUTO_HOTSTART_DELAY_MS) {
+            if (!ctx->w3z_checkpoint_requested) {
+                ctx->w3z_checkpoint_requested = TRUE;
+                ctx->w3z_checkpoint_req_tick = now;
+                StormHook_RequestW3zCheckpoint();
+                HotJoin_Log("Inject: pid=%d requested on-demand .w3z checkpoint before countdown",
+                            ctx->assigned_pid);
+            }
+            {
+                uint32_t save_seq = 0;
+                if (!StormHook_IsW3zCheckpointReady(&save_seq)) {
+                    if (now - ctx->w3z_checkpoint_req_tick < 8000) {
+                        continue;
+                    }
+                    HotJoin_Log("Inject: pid=%d .w3z checkpoint timeout after 8s; falling back to full replay",
+                                ctx->assigned_pid);
+                } else {
+                    ctx->w3z_checkpoint_seq = save_seq;
+                    HotJoin_Log("Inject: pid=%d .w3z checkpoint ready at save_seq=%lu; proceeding to countdown",
+                                ctx->assigned_pid, (unsigned long)save_seq);
+                }
+            }
             HotJoin_Log("Inject: pid=%d auto-hotstart after lobby settle (%lu ms)",
                         ctx->assigned_pid,
                         (unsigned long)(now - ctx->state_tick));

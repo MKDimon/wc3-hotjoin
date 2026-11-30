@@ -58,6 +58,7 @@ void  HotJoin_RegisterNatives(void);
 // Runtime role: 0=unknown, 1=host, 2=hotjoin client. Cross-module accessor
 // (the backing state is private to natives.c).
 int   HotJoin_GetRuntimeRoleValue(void);
+void  HotJoin_SetRuntimeRoleValue(int role);
 
 // Logging (used across modules)
 void  HotJoin_Log(const char* fmt, ...);
