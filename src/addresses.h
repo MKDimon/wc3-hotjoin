@@ -19,6 +19,16 @@
 #define OFF_PLAYER_COUNT        0xACF660   // number of joined players
 #define OFF_TEMPEST_THREAD      0xAB7788   // handle table root
 
+// Multiplayer-capable SaveGame/LoadGame core (from game126.c RE)
+// sub_6F3AF8D0: void __fastcall(const char* path_ecx, int show_ui_edx)
+#define OFF_SAVE_GAME_CORE      0x3AF8D0
+#define OFF_LOAD_GAME_CORE      0x3AFE90
+#define OFF_NETGLUE_START_SAVED 0x5C1270
+// Permanent WC3 1.26a .w3z loader bugfixes (long UTF-8 strings + 8192-element JASS arrays)
+#define OFF_W3Z_READ_STRING     0x309A00   // int __fastcall(int stream, int str_obj), prologue=6
+#define OFF_W3Z_STREAM_READ_STR 0x4C2E10   // int __thiscall(int stream, char* dst, uint32_t max_len), prologue=5
+#define OFF_W3Z_JASS_ARR_CLAMP  0x45C1D6   // jb +9; mov eax, 0x1FFF -> jbe +9; mov eax, 0x2000
+
 // Deterministic PRNG (from game126.c reverse). GetRandomInt (sub_6F3B3560) ->
 // sub_6F011390(dword_6FAB73D8). The PRNG is a heap object (~2424 bytes,
 // Storm_401) whose pointer lives at OFF_PRNG_STATE_PTR; its first 8 bytes

@@ -4,6 +4,7 @@
 #include "udp_sniff.h"
 #include "udp_inject.h"
 #include "storm_hook.h"
+#include "game_net.h"
 #include "addresses.h"
 #include "diagnostics.h"
 #include <stdio.h>
@@ -164,11 +165,23 @@ static int __cdecl Native_HotJoin_Enable(void) {
 
     host_features_enabled = HotJoin_InstallNetworkHook();
     if (!host_features_enabled) {
+        int local_slot;
         InterlockedExchange(&g_runtime_role, 2);
         EnterCriticalSection(&g_hotjoin.lock);
         g_hotjoin.state = HOTJOIN_STATE_DISABLED;
         LeaveCriticalSection(&g_hotjoin.lock);
         HotJoin_Log("HotJoin_Enable: TCP listener unavailable; running as hotjoin client");
+        local_slot = GameNet_GetLocalPlayerSlot();
+        if (local_slot > 0) {
+            // Keep the late joiner's slot as EMPTY during tick-0 map init and
+            // replay catchup so map init triggers see the exact same slot state
+            // as the host; CNetDataUnpackTurns restores PLAYING on the synced
+            // join event turn.
+            if (GameNet_SetPlayerSlotState(local_slot, 0u)) {
+                HotJoin_Log("HotJoin_Enable: masked late-joiner slot=%d to EMPTY until synced join event",
+                            local_slot);
+            }
+        }
         if (!g_host_storm_hook_installed) {
             if (StormHook_Install()) {
                 g_host_storm_hook_installed = TRUE;
@@ -216,6 +229,7 @@ static int __cdecl Native_HotJoin_Disable(void) {
     EnterCriticalSection(&g_hotjoin.lock);
     g_hotjoin.state = HOTJOIN_STATE_DISABLED;
     LeaveCriticalSection(&g_hotjoin.lock);
+    Broadcast_SetStatus(HOTJOIN_STATUS_HIDDEN);
     return 0;
 }
 
@@ -543,6 +557,20 @@ static int __cdecl Native_HotJoin_GetJoinProgress(void) {
 // native HotJoin_GetJoinPlayerId takes nothing returns integer
 static int __cdecl Native_HotJoin_GetJoinPlayerId(void) {
     return Inject_GetJoinPlayerId();
+}
+
+// native HotJoin_PopJoinedSlot takes nothing returns integer
+// Lockstep-safe: pops the next player slot (0..11) whose synced join event
+// arrived in CNetDataUnpackTurns, or -1 if none. Identical on host & clients.
+static int __cdecl Native_HotJoin_PopJoinedSlot(void) {
+    return Inject_PopSyncedJoinedSlot();
+}
+
+// native HotJoin_OpenAllEmptySlots takes nothing returns integer
+static int __cdecl Native_HotJoin_OpenAllEmptySlots(void) {
+    int opened = Inject_OpenAllEmptyLobbySlots();
+    HotJoin_RefreshBroadcastSlotCounts("open-all-empty");
+    return opened;
 }
 
 // Cross-module accessor (see hotjoin.h) for the runtime role.
@@ -929,6 +957,8 @@ void HotJoin_RegisterNativesWithThis(void* unused) {
     BIND(Native_HotJoin_GetRuntimeRole,         "HotJoin_GetRuntimeRole",       "()I");
     BIND(Native_HotJoin_GetJoinProgress,        "HotJoin_GetJoinProgress",      "()I");
     BIND(Native_HotJoin_GetJoinPlayerId,        "HotJoin_GetJoinPlayerId",      "()I");
+    BIND(Native_HotJoin_PopJoinedSlot,          "HotJoin_PopJoinedSlot",        "()I");
+    BIND(Native_HotJoin_OpenAllEmptySlots,      "HotJoin_OpenAllEmptySlots",    "()I");
     BIND(Native_HotJoin_ReportMapHash,          "HotJoin_ReportMapHash",        "(IIII)V");
     BIND(Native_HotJoin_PrngFingerprint,        "HotJoin_PrngFingerprint",      "()I");
     BIND(Native_HotJoin_WorldSnapshotBegin,     "HotJoin_WorldSnapshotBegin",   "(II)B");
@@ -945,5 +975,5 @@ void HotJoin_RegisterNativesWithThis(void* unused) {
     BIND(Native_HotJoin_StopBroadcast,          "HotJoin_StopBroadcast",        "()V");
 
     #undef BIND
-    HotJoin_Log("RegisterNatives: all %d natives registered", 35);
+    HotJoin_Log("RegisterNatives: all %d natives registered", 37);
 }

@@ -244,6 +244,15 @@ uint16_t Inject_ClientTurnQueueCount(void);
 int Inject_GetJoinProgress(void);
 int Inject_GetJoinPlayerId(void);
 
+// Lockstep-synchronized join event queue: pushed from CNetDataUnpackTurns on
+// both host and clients on the exact same game turn, popped by map JASS.
+void Inject_PushSyncedJoinedSlot(int player_slot);
+int  Inject_PopSyncedJoinedSlot(void);
+
+// Open all currently empty human slots (status==0 && computer==0) from the
+// observed/configured lobby slot template. Returns count opened.
+int  Inject_OpenAllEmptyLobbySlots(void);
+
 // Send W3GS packets to existing players announcing the new player
 BOOL Inject_AnnounceNewPlayer(InjectContext* ctx);
 

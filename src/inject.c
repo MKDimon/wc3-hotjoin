@@ -2572,6 +2572,48 @@ static void Inject_BeginReplayCatchup(InjectContext* ctx) {
 static void Inject_RegisterLatePlayerIfNeeded(InjectContext* ctx,
                                               const char* reason);
 
+static uint32_t Inject_CalcActionCRC32(const uint8_t* data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+static void Inject_EmitSyncedJoinEvent(InjectContext* ctx) {
+    /* Valid W3GS SyncStoredInteger (0x6B):
+       [0x6B]["HotJoin\0"]["join\0"]["slot\0"][uint32_t slot LE] = 23 bytes.
+       Routed through NetRouter so host, joiner, and future replay catchups
+       unpack it on the exact same game turn. */
+    uint8_t payload[4 + 23];
+    uint8_t* act = payload + 4;
+    uint32_t slot;
+    uint32_t crc;
+    int routed;
+
+    if (!ctx) return;
+    slot = (uint32_t)ctx->assigned_player_slot;
+
+    act[0] = 0x6B;
+    memcpy(act + 1,  "HotJoin", 8);
+    memcpy(act + 9,  "join",    5);
+    memcpy(act + 14, "slot",    5);
+    memcpy(act + 19, &slot,     4);
+
+    crc = Inject_CalcActionCRC32(act, 23);
+    memcpy(payload, &crc, 4);
+
+    routed = GameNet_InjectClientTurn(ctx->assigned_pid,
+                                      payload,
+                                      (uint16_t)sizeof(payload),
+                                      g_inject.turn_interval_ms);
+    HotJoin_Log("Inject: emitted synced join event pid=%d slot=%lu routed=%d",
+                ctx->assigned_pid, (unsigned long)slot, routed);
+}
+
 static BOOL Inject_ActivateAfterCatchup(InjectContext* ctx) {
     uint32_t live_seq = 0;
     uint16_t pending_bytes = 0;
@@ -2608,6 +2650,7 @@ static BOOL Inject_ActivateAfterCatchup(InjectContext* ctx) {
         ctx->active_warmup_pending = FALSE;
         Inject_SetState(ctx, INJECT_JOIN_ACTIVE);
         Inject_RegisterLatePlayerIfNeeded(ctx, "replay-catchup-complete");
+        Inject_EmitSyncedJoinEvent(ctx);
         HotJoin_Log("Inject: pid=%d live turns enabled immediately after catchup (sent_turns=%lu)",
                     ctx->assigned_pid,
                     (unsigned long)ctx->replay_sent_turns);
@@ -4338,11 +4381,76 @@ int Inject_GetJoinPlayerId(void) {
     return -1;
 }
 
+#define HOTJOIN_SYNC_JOIN_QUEUE_CAP 32
+static int g_sync_join_queue[HOTJOIN_SYNC_JOIN_QUEUE_CAP];
+static int g_sync_join_head = 0;
+static int g_sync_join_tail = 0;
+static int g_sync_join_count = 0;
+
+void Inject_PushSyncedJoinedSlot(int player_slot) {
+    if (player_slot < 0 || player_slot >= 12) return;
+    if (g_sync_join_count >= HOTJOIN_SYNC_JOIN_QUEUE_CAP) return;
+    g_sync_join_queue[g_sync_join_tail] = player_slot;
+    g_sync_join_tail = (g_sync_join_tail + 1) % HOTJOIN_SYNC_JOIN_QUEUE_CAP;
+    g_sync_join_count++;
+}
+
+int Inject_PopSyncedJoinedSlot(void) {
+    int slot;
+    if (g_sync_join_count <= 0) return -1;
+    slot = g_sync_join_queue[g_sync_join_head];
+    g_sync_join_head = (g_sync_join_head + 1) % HOTJOIN_SYNC_JOIN_QUEUE_CAP;
+    g_sync_join_count--;
+    return slot;
+}
+
+int Inject_OpenAllEmptyLobbySlots(void) {
+    int opened = 0;
+    int num_slots;
+    SlotData snapshot[MAX_TOTAL_SLOTS];
+
+    Inject_LockSlots();
+    num_slots = g_inject.num_slots;
+    if (num_slots > MAX_TOTAL_SLOTS) num_slots = MAX_TOTAL_SLOTS;
+    if (num_slots > 0) {
+        memcpy(snapshot, g_inject.slots, (size_t)num_slots * sizeof(SlotData));
+    }
+    Inject_UnlockSlots();
+
+    EnterCriticalSection(&g_hotjoin.lock);
+    for (int i = 0; i < num_slots; i++) {
+        if (snapshot[i].slot_status == SLOT_EMPTY && snapshot[i].computer == 0) {
+            int slot_idx = i;
+            if (slot_idx >= 0 && slot_idx < MAX_PLAYER_SLOTS) {
+                int already = 0;
+                for (int j = 0; j < g_hotjoin.open_slot_count; j++) {
+                    if (g_hotjoin.open_slots[j] == slot_idx) {
+                        already = 1;
+                        break;
+                    }
+                }
+                if (!already && g_hotjoin.open_slot_count < MAX_PLAYER_SLOTS) {
+                    g_hotjoin.open_slots[g_hotjoin.open_slot_count++] = slot_idx;
+                    opened++;
+                }
+            }
+        }
+    }
+    LeaveCriticalSection(&g_hotjoin.lock);
+
+    HotJoin_Log("Inject_OpenAllEmptyLobbySlots: template_slots=%d opened=%d total_open=%d",
+                num_slots, opened, g_hotjoin.open_slot_count);
+    return opened;
+}
+
 // ------------------------------------------------------------------
 // Init / Shutdown
 // ------------------------------------------------------------------
 BOOL Inject_Init(void) {
     memset(&g_inject, 0, sizeof(g_inject));
+    g_sync_join_head = 0;
+    g_sync_join_tail = 0;
+    g_sync_join_count = 0;
     g_last_preregister_tick = 0;
     g_preregister_reserved_done = FALSE;
     Inject_InitLocks();

@@ -206,6 +206,51 @@ static LONG WINAPI Diag_UnhandledException(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+static LONG WINAPI Diag_VectoredException(EXCEPTION_POINTERS* ep) {
+    if (!ep || !ep->ExceptionRecord) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code < 0x80000000u || code == 0x406D1388u) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    static volatile LONG s_veh_logged = 0;
+    if (InterlockedIncrement(&s_veh_logged) <= 8) {
+        uintptr_t ip = 0, sp = 0;
+        char module[MAX_PATH];
+        uintptr_t base = 0;
+#if defined(_M_IX86) || defined(__i386__)
+        if (ep->ContextRecord) {
+            ip = (uintptr_t)ep->ContextRecord->Eip;
+            sp = (uintptr_t)ep->ContextRecord->Esp;
+        }
+#endif
+        base = Diag_ModuleBaseFromAddress(ip, module, sizeof(module));
+        if (g_diag_log) {
+            fprintf(g_diag_log,
+                    "CRASH-VEH: code=0x%08lX eip=0x%08lX module=%s+0x%06lX esp=0x%08lX addr=0x%08lX\n",
+                    (unsigned long)code,
+                    (unsigned long)ip,
+                    module[0] ? module : "?",
+                    (unsigned long)(base ? ip - base : 0),
+                    (unsigned long)sp,
+                    (unsigned long)(ep->ExceptionRecord->NumberParameters >= 2
+                                    ? ep->ExceptionRecord->ExceptionInformation[1] : 0));
+            if (sp) {
+                uint32_t* st = (uint32_t*)sp;
+                fprintf(g_diag_log, "CRASH-VEH-STACK:");
+                for (int i = 0; i < 16; i++) {
+                    fprintf(g_diag_log, " %08lX", (unsigned long)st[i]);
+                }
+                fprintf(g_diag_log, "\n");
+            }
+            fflush(g_diag_log);
+        }
+        Diag_UnhandledException(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void Diag_LoadConfig(void) {
     char exe_dir[MAX_PATH * 2];
     char mode[64];
@@ -293,6 +338,7 @@ void Diag_Init(void) {
 
     if (g_diag.crash_recorder) {
         g_prev_filter = SetUnhandledExceptionFilter(Diag_UnhandledException);
+        AddVectoredExceptionHandler(1, Diag_VectoredException);
     }
 }
 

@@ -23,3 +23,13 @@ int GameNet_SetWaitingPlayer(uint8_t player_id,
                              int enable,
                              const char* name,
                              const char* reason);
+
+// Returns local CGameWar3 player slot index (0..11), or -1 if unavailable.
+int GameNet_GetLocalPlayerSlot(void);
+
+// Sets CPlayerWar3->slot_state (0=EMPTY, 1=PLAYING, 2=LEFT) for player_slot (0..11).
+int GameNet_SetPlayerSlotState(int player_slot, uint32_t slot_state);
+
+// Calls Game.dll's internal SaveGameCore (0x3AF8D0) silently (show_ui=0) on
+// the game thread to write a full engine+JASS .w3z checkpoint in multiplayer.
+int GameNet_SaveCheckpointW3Z(const char* rel_path);

@@ -193,6 +193,20 @@ static int BuildCapturedGameInfo(uint8_t* buf, int bufsize) {
     if (source_len > bufsize) return -1;
     memcpy(buf, source, source_len);
 
+    // Prepend "(HJ) " to the captured lobby game name if not already present.
+    {
+        int name_end = 20;
+        while (name_end < source_len && buf[name_end] != 0) name_end++;
+        if (name_end > 20 && name_end < source_len &&
+            !(name_end - 20 >= 5 && memcmp(buf + 20, "(HJ) ", 5) == 0) &&
+            source_len + 5 <= bufsize) {
+            memmove(buf + 25, buf + 20, (size_t)(source_len - 20));
+            memcpy(buf + 20, "(HJ) ", 5);
+            source_len += 5;
+            *(uint16_t*)(buf + 2) = (uint16_t)source_len;
+        }
+    }
+
     if (g_broadcast.host_counter == 0 && source_len >= 20) {
         g_broadcast.host_counter = *(const uint32_t*)(source + 12);
     }
@@ -351,18 +365,13 @@ int Broadcast_BuildGameInfo(uint8_t* buf, int bufsize) {
     uint8_t encoded_stat[1024];
     int enc_len = EncodeStatString(raw_stat, rs, encoded_stat, sizeof(encoded_stat));
 
-    // -- Build game name --
-    const char* status_str = "";
-    switch (g_broadcast.status) {
-    case HOTJOIN_STATUS_IN_PROGRESS: status_str = " - In Progress"; break;
-    case HOTJOIN_STATUS_WAITING:     status_str = " - Waiting"; break;
-    case HOTJOIN_STATUS_FULL:        status_str = " - Full"; break;
-    default: break;
-    }
-
+    // -- Build game name: "(HJ) <original lobby name>" --
     char game_name[256];
-    snprintf(game_name, sizeof(game_name), "%s%s",
-             g_broadcast.game_name, status_str);
+    if (strncmp(g_broadcast.game_name, "(HJ) ", 5) == 0) {
+        snprintf(game_name, sizeof(game_name), "%s", g_broadcast.game_name);
+    } else {
+        snprintf(game_name, sizeof(game_name), "(HJ) %s", g_broadcast.game_name);
+    }
     int name_len = (int)strlen(game_name);
 
     // -- Calculate total packet size --

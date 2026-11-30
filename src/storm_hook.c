@@ -3,6 +3,7 @@
 #include "broadcast.h"
 #include "hotjoin.h"
 #include "inject.h"
+#include "game_net.h"
 #include "diagnostics.h"
 #include "storm.h"
 #include <stdint.h>
@@ -126,11 +127,13 @@ typedef int* (__thiscall *GameAssignTeam_t)(uintptr_t game_state,
                                             int team,
                                             int player_index);
 typedef int (__thiscall *PlayerRefresh_t)(uintptr_t player);
+typedef int (__thiscall *W3zStreamReadStr_t)(int stream, char* dst, uint32_t max_len);
 static NetClientIncomingAction_t Real_NetClientIncomingAction = NULL;
 static EngineNetAction_t Real_EngineNetAction = NULL;
 static NetCommandThiscall_t Real_NetCommandUnitOrder = NULL;
 static NetCommandThiscall_t Real_NetCommandUnitSelect = NULL;
 static CNetDataUnpackTurns_t Real_CNetDataUnpackTurns = NULL;
+static W3zStreamReadStr_t Real_W3zStreamReadStr = NULL;
 
 typedef struct {
     HMODULE module;
@@ -169,6 +172,8 @@ static DWORD g_seen_net_provider_add_game = 0;
 static DWORD g_suppressed_setup_validation_tick = 0;
 static BOOL g_setup_join_fail_continue_patched = FALSE;
 static uint8_t g_setup_join_fail_continue_original[5] = {0};
+static BOOL g_w3z_jass_array_8192_patched = FALSE;
+static uint8_t g_w3z_jass_array_8192_original[5] = {0};
 static char g_observed_map_path[260] = "";
 static BOOL g_observed_map_path_valid = FALSE;
 static SlotData g_synthetic_setup_slots[MAX_TOTAL_SLOTS];
@@ -254,6 +259,8 @@ static StormInlineHook g_unit_order_inline = {0};
 static StormInlineHook g_unit_select_inline = {0};
 static StormInlineHook g_cnetdata_unpack_inline = {0};
 static StormInlineHook g_osnet_tcp_send_inline = {0};
+static StormInlineHook g_w3z_read_string_inline = {0};
+static StormInlineHook g_w3z_stream_read_str_inline = {0};
 
 static void StormHook_InitLocks(void) {
     if (!g_net_connection_lock_initialized) {
@@ -2911,6 +2918,34 @@ static int __fastcall Hooked_CNetGlueInitSetupFromGame(void* setup,
     return result;
 }
 
+static int StormHook_ReadSafeUtf8Name(uintptr_t addr, char* out, size_t cap) {
+    size_t i = 0;
+
+    if (!out || cap < 2) return 0;
+    out[0] = '\0';
+    if (!addr || !StormHook_IsReadablePtr(addr, 2u)) return 0;
+
+    while (i + 1 < cap) {
+        if (!StormHook_IsReadablePtr(addr + i, 1u)) {
+            out[0] = '\0';
+            return 0;
+        }
+        unsigned char ch = *(const unsigned char*)(addr + i);
+        if (ch == 0) break;
+        if (ch < 0x20u || ch == 0x7Fu) {
+            out[0] = '\0';
+            return 0;
+        }
+        out[i++] = (char)ch;
+    }
+    if (i == 0 || i + 1 >= cap) {
+        out[0] = '\0';
+        return 0;
+    }
+    out[i] = '\0';
+    return (int)i;
+}
+
 static int __fastcall Hooked_CNetGlueApplyStartSetup(void* setup,
                                                      void* unused_edx,
                                                      int mode,
@@ -3023,7 +3058,38 @@ static int __fastcall Hooked_CNetGlueApplyStartSetup(void* setup,
         Real_CNetGlueApplyStartSetup(setup, unused_edx, mode, accepted_setup) :
         0;
     if (!guarded_start && result && (mode == 3 || mode == 6)) {
+        char lobby_game_name[128];
+        char lobby_map_path[260];
         StormHook_ObserveStartSetup(setup_addr, mode);
+        if (mode == 3 &&
+            StormHook_ReadSafeUtf8Name(accepted_addr,
+                                       lobby_game_name,
+                                       sizeof(lobby_game_name)) > 0) {
+            Broadcast_SetGameName(lobby_game_name);
+            HotJoin_Log("StormHook: captured lobby game_name='%s' from CNetGlueApplyStartSetup",
+                        lobby_game_name);
+        }
+        if (mode == 3 &&
+            StormHook_IsReadablePtr(accepted_addr + 0x3Cu, 0x18u) &&
+            StormHook_ReadSafeUtf8Name(accepted_addr + 0x54u,
+                                       lobby_map_path,
+                                       sizeof(lobby_map_path)) > 0 &&
+            (strstr(lobby_map_path, ".w3x") || strstr(lobby_map_path, ".w3m") ||
+             strstr(lobby_map_path, ".W3X") || strstr(lobby_map_path, ".W3M"))) {
+            uint32_t map_xoro = StormHook_ReadU32Safe(accepted_addr + 0x3Cu);
+            uint32_t map_sha1[5];
+            memcpy(map_sha1, (const void*)(accepted_addr + 0x40u), 20);
+            Broadcast_SetMapInfo(lobby_map_path, 0, map_xoro);
+            Broadcast_SetMapCheckData(lobby_map_path, map_xoro, (const uint8_t*)map_sha1);
+            HotJoin_Log("StormHook: captured lobby map='%s' xoro=0x%08lX sha1=%08lX%08lX%08lX%08lX%08lX",
+                        lobby_map_path,
+                        (unsigned long)map_xoro,
+                        (unsigned long)map_sha1[0],
+                        (unsigned long)map_sha1[1],
+                        (unsigned long)map_sha1[2],
+                        (unsigned long)map_sha1[3],
+                        (unsigned long)map_sha1[4]);
+        }
     }
     live_restored_players =
         StormHook_RestoreLiveGamePlayers(live_restore,
@@ -3405,6 +3471,38 @@ static void* __thiscall Hooked_EngineNetAction(void* engine_net,
     return result;
 }
 
+static void StormHook_ScanSyncedJoinActions(const uint8_t* blocks,
+                                            size_t blocks_len,
+                                            DWORD turn_seen) {
+    static const uint8_t k_prefix[19] = {
+        0x6B,
+        'H','o','t','J','o','i','n',0,
+        'j','o','i','n',0,
+        's','l','o','t',0
+    };
+    size_t pos = 0;
+
+    while (pos + 3 <= blocks_len) {
+        uint16_t alen = (uint16_t)(blocks[pos + 1] | ((uint16_t)blocks[pos + 2] << 8));
+        pos += 3;
+        if (pos + alen > blocks_len) break;
+
+        if (alen == 23 && memcmp(blocks + pos, k_prefix, sizeof(k_prefix)) == 0) {
+            uint32_t slot = 0;
+            memcpy(&slot, blocks + pos + 19, 4);
+            if (slot < 12u) {
+                GameNet_SetPlayerSlotState((int)slot, 1u);
+                Inject_PushSyncedJoinedSlot((int)slot);
+                HotJoin_Log("HotJoin: synced join event unpacked turn=%lu slot=%lu role=%d",
+                            (unsigned long)turn_seen,
+                            (unsigned long)slot,
+                            HotJoin_GetRuntimeRoleValue());
+            }
+        }
+        pos += alen;
+    }
+}
+
 static int __thiscall Hooked_CNetDataUnpackTurns(void* cnetdata,
                                                  void* data_store,
                                                  int session) {
@@ -3457,6 +3555,18 @@ static int __thiscall Hooked_CNetDataUnpackTurns(void* cnetdata,
                                        &map_before, &map_after,
                                        &added, &assigned,
                                        &wait_before, &wait_after);
+    }
+
+    if (data && data_len > 2 && StormHook_IsReadablePtr(data + 2, data_len - 2)) {
+        StormHook_ScanSyncedJoinActions((const uint8_t*)(data + 2),
+                                        (size_t)(data_len - 2),
+                                        seen);
+    }
+
+    // Stage 1 .w3z checkpoint probe: call SaveGameCore OUTSIDE JASS VM (at turn
+    // boundary inside CNetDataUnpackTurns, matching CNetCommandSave 0x06).
+    if (seen == 50 && HotJoin_GetRuntimeRoleValue() == 1) {
+        GameNet_SaveCheckpointW3Z("Save\\Multiplayer\\hotjoin_snap.w3z");
     }
 
     should_log = seen <= 32 || first_pid == 2 || data_len > 2;
@@ -3777,6 +3887,52 @@ static BOOL WINAPI Hooked_ReceiveTurns(int a1,
     return ok || injected > 0 || marked > 0;
 }
 
+/* Permanent WC3 1.26a .w3z loader bugfix #1:
+ * sub_6F309A00 (Game.dll+0x309A00) uses a hardcoded 2048-byte stack buffer for
+ * reading CQuest/object strings, which triggers EOF corruption on Russian ORPG
+ * maps with long F9 quest descriptions. Replace with a 64 KB buffer. */
+static int __fastcall Hooked_W3zReadString(int stream, int str_obj) {
+    static char buf[65536];
+    uintptr_t base = (uintptr_t)g_gamedll;
+    typedef int (__thiscall *ReadStr_t)(int stream, char* dst, uint32_t max_len);
+    typedef int (__thiscall *AssignStr_t)(int str_obj, const char* src);
+    ReadStr_t read_str = (ReadStr_t)(base + OFF_W3Z_STREAM_READ_STR);
+    AssignStr_t assign_str = (AssignStr_t)(base + 0x4C5CF0);
+
+    buf[0] = '\0';
+    read_str(stream, buf, (uint32_t)sizeof(buf));
+    if (buf[0] != '\0') {
+        assign_str(str_obj, buf);
+    }
+    return stream;
+}
+
+/* Permanent WC3 1.26a .w3z loader bugfix #2:
+ * sub_6F4C2E10 (Game.dll+0x4C2E10) corrupts stream->pos to size+1 (EOF) whenever
+ * any saved string exceeds the caller's fixed buffer. Always consume the full
+ * NUL-terminated string up to 64 KB and safely truncate into caller's dst. */
+static int __thiscall Hooked_W3zStreamReadStr(int stream, char* dst, uint32_t max_len) {
+    static char tmp[65536];
+
+    if (!Real_W3zStreamReadStr) {
+        return stream;
+    }
+    if (!dst || max_len == 0 || max_len >= (uint32_t)sizeof(tmp)) {
+        return Real_W3zStreamReadStr(stream, dst, max_len);
+    }
+
+    tmp[0] = '\0';
+    int res = Real_W3zStreamReadStr(stream, tmp, (uint32_t)sizeof(tmp));
+    size_t len = strlen(tmp);
+    if (len < (size_t)max_len) {
+        memcpy(dst, tmp, len + 1);
+    } else {
+        memcpy(dst, tmp, (size_t)max_len - 1u);
+        dst[max_len - 1u] = '\0';
+    }
+    return res;
+}
+
 BOOL StormHook_Install(void) {
     HMODULE storm = GetModuleHandleA("Storm.dll");
     void* send_export;
@@ -4024,6 +4180,37 @@ BOOL StormHook_Install(void) {
             Real_NetCommandUnitOrder =
                 (NetCommandThiscall_t)g_unit_order_inline.trampoline;
         }
+        StormHook_InstallInline(&g_w3z_read_string_inline,
+                                (uint8_t*)g_gamedll + OFF_W3Z_READ_STRING,
+                                Hooked_W3zReadString, 6,
+                                "W3zReadString64K");
+        if (StormHook_InstallInline(&g_w3z_stream_read_str_inline,
+                                    (uint8_t*)g_gamedll + OFF_W3Z_STREAM_READ_STR,
+                                    Hooked_W3zStreamReadStr, 5,
+                                    "W3zStreamReadStr64K")) {
+            Real_W3zStreamReadStr =
+                (W3zStreamReadStr_t)g_w3z_stream_read_str_inline.trampoline;
+        }
+        {
+            /* Permanent WC3 1.26a .w3z loader bugfix #3:
+             * sub_6F45C170 (Game.dll+0x45C1D6) clamps >= 0x2000 to 0x1FFF (8191),
+             * causing sub_6F42A3C0 to fail on 8192-element JASS arrays. */
+            uint8_t* p = (uint8_t*)g_gamedll + OFF_W3Z_JASS_ARR_CLAMP;
+            if (!g_w3z_jass_array_8192_patched &&
+                p[0] == 0x72 && p[1] == 0x09 && p[2] == 0xB8 && p[3] == 0xFF && p[4] == 0x1F) {
+                DWORD old_prot = 0;
+                if (VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old_prot)) {
+                    memcpy(g_w3z_jass_array_8192_original, p, 5);
+                    p[0] = 0x76; /* jbe */
+                    p[3] = 0x00;
+                    p[4] = 0x20; /* 0x2000 */
+                    VirtualProtect(p, 5, old_prot, &old_prot);
+                    FlushInstructionCache(GetCurrentProcess(), p, 5);
+                    g_w3z_jass_array_8192_patched = TRUE;
+                    HotJoin_Log("StormHook: patched Game.dll+0x45C1D6 JASS array 8192-element .w3z bug");
+                }
+            }
+        }
     }
 
     snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
@@ -4068,6 +4255,16 @@ BOOL StormHook_Install(void) {
 
 void StormHook_Remove(void) {
     StormHook_RestoreSetupJoinFailContinue();
+    if (g_w3z_jass_array_8192_patched && g_gamedll) {
+        uint8_t* p = (uint8_t*)g_gamedll + 0x45C1D6;
+        DWORD old_prot = 0;
+        if (VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old_prot)) {
+            memcpy(p, g_w3z_jass_array_8192_original, 5);
+            VirtualProtect(p, 5, old_prot, &old_prot);
+            FlushInstructionCache(GetCurrentProcess(), p, 5);
+        }
+        g_w3z_jass_array_8192_patched = FALSE;
+    }
 
     for (int i = 0; i < g_hook_count; i++) {
         if (g_hooks[i].module && g_hooks[i].original && g_hooks[i].hook) {
@@ -4109,6 +4306,8 @@ void StormHook_Remove(void) {
     StormHook_RemoveInline(&g_cnetdata_unpack_inline);
     StormHook_RemoveInline(&g_unit_select_inline);
     StormHook_RemoveInline(&g_unit_order_inline);
+    StormHook_RemoveInline(&g_w3z_read_string_inline);
+    StormHook_RemoveInline(&g_w3z_stream_read_str_inline);
     Real_NetConnectionSend = NULL;
     Real_NetProviderAddGame = NULL;
     Real_NetProviderLeave = NULL;
@@ -4132,6 +4331,7 @@ void StormHook_Remove(void) {
     Real_CNetDataUnpackTurns = NULL;
     Real_NetCommandUnitSelect = NULL;
     Real_NetCommandUnitOrder = NULL;
+    Real_W3zStreamReadStr = NULL;
     g_suppressed_setup_validation_tick = 0;
     StormHook_SetLastNetConnection(0);
     StormHook_DeleteLocks();

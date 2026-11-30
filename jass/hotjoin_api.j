@@ -44,6 +44,8 @@ native HotJoin_IsSyncSeedReady         takes nothing returns boolean
 native HotJoin_GetRuntimeRole          takes nothing returns integer
 native HotJoin_GetJoinProgress         takes nothing returns integer
 native HotJoin_GetJoinPlayerId         takes nothing returns integer
+native HotJoin_PopJoinedSlot           takes nothing returns integer
+native HotJoin_OpenAllEmptySlots       takes nothing returns integer
 native HotJoin_ReportMapHash           takes integer tag, integer hash, integer units, integer aux returns nothing
 // Phase 1 PRNG-divergence measurement: fingerprint of the live engine PRNG
 // state (0 if not ready). Fold into ReportMapHash so host tag=10 and joiner

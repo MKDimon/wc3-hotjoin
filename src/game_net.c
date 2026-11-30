@@ -183,6 +183,78 @@ static void LogGamePlayers(void) {
     }
 }
 
+int GameNet_GetLocalPlayerSlot(void) {
+    uintptr_t base;
+    uintptr_t game_state;
+    uint32_t local_player;
+
+    if (!g_gamedll) return -1;
+    base = (uintptr_t)g_gamedll;
+    game_state = ReadPtrSafe(base + OFF_GAME_STATE);
+    if (!game_state) return -1;
+
+    local_player = ReadU32Safe(game_state + 40) & 0xFFFFu;
+    if (local_player >= 12u) return -1;
+    return (int)local_player;
+}
+
+int GameNet_SetPlayerSlotState(int player_slot, uint32_t slot_state) {
+    uintptr_t base;
+    uintptr_t game_state;
+    uintptr_t player;
+    uint32_t old_state;
+
+    if (!g_gamedll || player_slot < 0 || player_slot >= 12) return 0;
+    base = (uintptr_t)g_gamedll;
+    game_state = ReadPtrSafe(base + OFF_GAME_STATE);
+    if (!game_state) return 0;
+
+    player = ReadPtrSafe(game_state + 88 + (uint32_t)player_slot * 4u);
+    if (!player) return 0;
+
+    old_state = ReadU32Safe(player + 624);
+    if (!WriteU32Safe(player + 624, slot_state)) return 0;
+
+    HotJoin_Log("GameNet: set player[%d] slot_state %lu -> %lu",
+                player_slot,
+                (unsigned long)old_state,
+                (unsigned long)slot_state);
+    return 1;
+}
+
+typedef void (__fastcall *SaveGameCore_t)(const char* filename, int show_ui);
+
+int GameNet_SaveCheckpointW3Z(const char* rel_path) {
+    SaveGameCore_t fn;
+    DWORD t0, elapsed;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    uint32_t size = 0;
+    int exists = 0;
+
+    if (!g_gamedll || !rel_path || !rel_path[0]) return 0;
+
+    CreateDirectoryA("Save", NULL);
+    CreateDirectoryA("Save\\Multiplayer", NULL);
+    DeleteFileA(rel_path);
+
+    fn = (SaveGameCore_t)((uintptr_t)g_gamedll + OFF_SAVE_GAME_CORE);
+    HotJoin_Log("GameNet: SaveCheckpointW3Z enter path='%s' fn=0x%08lX",
+                rel_path, (unsigned long)(uintptr_t)fn);
+    t0 = GetTickCount();
+    fn(rel_path, 0);
+    elapsed = GetTickCount() - t0;
+
+    if (GetFileAttributesExA(rel_path, GetFileExInfoStandard, &fad) &&
+        !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        exists = 1;
+        size = fad.nFileSizeLow;
+    }
+
+    HotJoin_Log("GameNet: SaveCheckpointW3Z done path='%s' ok=%d size=%lu elapsed_ms=%lu",
+                rel_path, exists, (unsigned long)size, (unsigned long)elapsed);
+    return exists && size > 0 ? 1 : 0;
+}
+
 int GameNet_RegisterLatePlayer(uint8_t player_id,
                                uint8_t team,
                                uint8_t color,
